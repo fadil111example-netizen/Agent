@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FF5B3DF5</color>
+    <color name="nx_window_bg">#FFF3F4FA</color>
+    <color name="nx_splash_bg">#FF080912</color>
+</resources>
