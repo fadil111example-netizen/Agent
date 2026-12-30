@@ -24,7 +24,7 @@ jobs:
           yes | "$SDK" --licenses >/dev/null || true
           "$SDK" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
 
-      - name: Siapkan keystore (opsional)
+      - name: Siapkan keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
@@ -33,14 +33,15 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > agent.jks
             printf '%s\n' "$KEYSTORE_PROPERTIES" > keystore.properties
           elif [ ! -f agent.jks ] || [ ! -f keystore.properties ]; then
-            echo "::warning::Keystore tidak ada. APK ditandatangani kunci debug sementara yang berbeda tiap build."
+            echo "::error::Keystore tidak ada. Isi Secrets KEYSTORE_BASE64 dan KEYSTORE_PROPERTIES."
+            exit 1
           fi
 
       - name: Build APK
-        run: bash gradlew :app:assembleDebug --stacktrace
+        run: bash gradlew :app:assembleRelease --stacktrace
 
       - uses: actions/upload-artifact@v7
         with:
-          name: NexusAgent-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: NexusAgent-release
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error

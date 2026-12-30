@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
+import com.nexus.agent.linux.LinuxManager
 import com.nexus.agent.terminal.TerminalSessions
 import java.io.File
 
@@ -69,9 +70,10 @@ object Graph {
                 engine.running,
                 engine.toolActive,
                 store.state.map { Pair(it.settings.backgroundWork, it.settings.keepAwakeOnTools) }.distinctUntilChanged(),
-                TerminalSessions.count,
-            ) { running, tools, flags, terminals ->
-                (running.isNotEmpty() && (flags.first || (flags.second && tools > 0))) || (flags.first && terminals > 0)
+                // Terminal terbuka atau pemasangan alat sedang berjalan: aplikasi harus tetap hidup.
+                combine(TerminalSessions.count, LinuxManager.busy) { n, task -> n > 0 || task != null },
+            ) { running, tools, flags, background ->
+                (running.isNotEmpty() && (flags.first || (flags.second && tools > 0))) || (flags.first && background)
             }
                 .distinctUntilChanged()
                 .transformLatest { on ->
