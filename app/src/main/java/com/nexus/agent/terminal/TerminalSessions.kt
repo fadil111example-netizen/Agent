@@ -3,6 +3,7 @@ package com.nexus.agent.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,13 +27,18 @@ object TerminalSessions : TerminalSessionClient {
 
     /** Diisi layar Terminal selama tampil. */
     var view: TerminalView? = null
+    /** Dipanggil saat sesi terakhir ditutup, agar layar Terminal ikut keluar. */
+    var onEmpty: (() -> Unit)? = null
+    private val started = HashMap<TerminalSession, Long>()
 
     fun create(binds: List<String>) {
+        LinuxEnv.prepareRuntime()
         val args = LinuxEnv.prootArgs(binds, "/root", listOf("DEBIAN_FRONTEND=dialog", "/bin/bash", "-l"))
         sessions.add(
             TerminalSession(args[0], Graph.app.filesDir.path, args.toTypedArray(), LinuxEnv.hostEnv(), 5000, this),
         )
         current = sessions.lastIndex
+        started[sessions[current]] = SystemClock.elapsedRealtime()
         count.value = sessions.size
     }
 
@@ -44,6 +50,8 @@ object TerminalSessions : TerminalSessionClient {
         sessions.removeAt(i)
         if (current > i || current > sessions.lastIndex) current = (current - 1).coerceAtLeast(0)
         count.value = sessions.size
+        started.remove(session)
+        if (sessions.isEmpty()) onEmpty?.invoke()
     }
 
     fun closeAll() {
@@ -63,7 +71,11 @@ object TerminalSessions : TerminalSessionClient {
 
     override fun onTextChanged(changedSession: TerminalSession) = refresh(changedSession)
     override fun onTitleChanged(changedSession: TerminalSession) {}
-    override fun onSessionFinished(finishedSession: TerminalSession) = refresh(finishedSession)
+    override fun onSessionFinished(finishedSession: TerminalSession) {
+        // `exit` langsung menutup sesi. Gagal saat baru dibuka dibiarkan tampil agar pesannya terbaca.
+        val age = SystemClock.elapsedRealtime() - (started[finishedSession] ?: 0L)
+        if (finishedSession.exitStatus == 0 || age > 3_000) close(finishedSession) else refresh(finishedSession)
+    }
     override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
         clipboard().setPrimaryClip(ClipData.newPlainText("terminal", text.orEmpty()))
     }

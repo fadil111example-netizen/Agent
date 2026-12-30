@@ -20,6 +20,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.nexus.agent.linux.LinuxEnv
@@ -51,10 +54,12 @@ import com.termux.view.TerminalViewClient
 class TerminalActivity : ComponentActivity() {
     private var terminal: TerminalView? = null
     private var textSize = 0
+    private val closeScreen: () -> Unit = { finish() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         textSize = (13 * resources.displayMetrics.density).toInt()
+        TerminalSessions.onEmpty = closeScreen
         setContent { MaterialTheme(colorScheme = darkColorScheme()) { Screen() } }
     }
 
@@ -65,6 +70,7 @@ class TerminalActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (TerminalSessions.view === terminal) TerminalSessions.view = null
+        if (TerminalSessions.onEmpty === closeScreen) TerminalSessions.onEmpty = null
         super.onDestroy()
     }
 
@@ -182,7 +188,7 @@ class TerminalActivity : ComponentActivity() {
             terminal?.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, c.code, false, false)
         }
         Column(Modifier.fillMaxWidth().background(Color(0xFF151515))) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth()) {
                 Key("ESC") { special(KeyEvent.KEYCODE_ESCAPE) }
                 Key("TAB") { special(KeyEvent.KEYCODE_TAB) }
                 Key("CTRL", TerminalSessions.ctrl) { TerminalSessions.ctrl = !TerminalSessions.ctrl }
@@ -192,7 +198,7 @@ class TerminalActivity : ComponentActivity() {
                 Key("←") { special(KeyEvent.KEYCODE_DPAD_LEFT) }
                 Key("→") { special(KeyEvent.KEYCODE_DPAD_RIGHT) }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth()) {
                 Key("/") { char('/') }
                 Key("-") { char('-') }
                 Key("|") { char('|') }
@@ -201,19 +207,22 @@ class TerminalActivity : ComponentActivity() {
                 Key("END") { special(KeyEvent.KEYCODE_MOVE_END) }
                 Key("PGUP") { special(KeyEvent.KEYCODE_PAGE_UP) }
                 Key("PGDN") { special(KeyEvent.KEYCODE_PAGE_DOWN) }
-                Key("TEMPEL") { TerminalSessions.paste(session) }
+                Key("PASTE") { TerminalSessions.paste(session) }
                 Key("⌨") { showKeyboard() }
             }
         }
     }
 
     @Composable
-    private fun Key(label: String, active: Boolean = false, onClick: () -> Unit) {
+    private fun RowScope.Key(label: String, active: Boolean = false, onClick: () -> Unit) {
         Text(
             label,
             color = if (active) Color(0xFF7CFC9A) else Color.White,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
+            modifier = Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 11.dp),
+            textAlign = TextAlign.Center,
+            fontSize = 12.sp,
+            maxLines = 1,
         )
     }
 

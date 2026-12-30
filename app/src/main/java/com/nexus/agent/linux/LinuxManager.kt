@@ -7,6 +7,8 @@ import android.os.PowerManager
 import com.nexus.agent.Graph
 import com.nexus.agent.agent.ProjectFs
 import com.nexus.agent.data.ChatSession
+import com.nexus.agent.data.Provider
+import com.nexus.agent.net.OpenAiClient
 import com.nexus.agent.terminal.TerminalSessions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +28,7 @@ object LinuxManager {
     val packages = listOf(
         Pkg("rea", "REA · Ghidra · JADX", "Analisis biner/APK/.so (dekompilasi Ghidra, JADX, REA lewat MCP).", "± 2–3 GB",
             "/root/nexus-bridge, /opt/tools/ghidra, /opt/tools/jadx"),
-        Pkg("extras", "Alat tambahan", "rizin, gdb, binutils, apktool, jadx, apksigner, zipalign, adb, wabt, tshark, binwalk, pwntools.", "± 1 GB",
+        Pkg("extras", "Alat tambahan", "rizin, gdb, lldb, apktool, jadx, apksigner, vineflower, ILSpy, Chromium, frida, binwalk, tshark, rtl_433, dll.", "± 3 GB",
             "/usr/bin, /usr/local/bin"),
         Pkg("craft", "Craft Anything", "CLI studi cara kerja software (mode Deep memakai Ghidra).", "± 100 MB",
             "/opt/craft-anything, /usr/local/bin/craft-anything-cli"),
@@ -61,7 +63,7 @@ object LinuxManager {
     private fun push(line: String) {
         val l = line.replace(ansi, "").trimEnd()
         if (l.isEmpty()) return
-        log.value = (log.value + l).takeLast(400)
+        log.value = (log.value + l).takeLast(2000)
     }
 
     private val progressLine = Regex("##PROGRESS (\\d{1,3})\\|(.*)")
@@ -126,7 +128,9 @@ object LinuxManager {
         if (!LinuxEnv.isInstalled()) { s.line("Pasang Linux dulu."); return@runTask false }
         var pct = 10
         s.pct(pct); s.line("▶ Memasang: ${names.joinToString(" ")}")
-        val rc = LinuxEnv.exec("apt-get update && apt-get install -y -- ${names.joinToString(" ")}") {
+        val src = File(LinuxEnv.root, "opt/nexus-src").also { it.mkdirs() }
+        copyAssetDir("linux/apt-repair.sh", File(src, "apt-repair.sh"))
+        val rc = LinuxEnv.exec("bash /opt/nexus-src/apt-repair.sh; apt-get update && apt-get install -y -- ${names.joinToString(" ")}") {
             push(it.take(300))
             if (pct < 95) s.pct(++pct)
         }
@@ -134,11 +138,36 @@ object LinuxManager {
         rc == 0
     }
 
+    /** Daftarkan provider aplikasi sebagai AI backend Craft Anything. Kunci dikirim lewat stdin, tidak lewat argumen/log. */
+    fun connectCraftAi(provider: Provider) = runTask("Menghubungkan AI ke Craft Anything") { s ->
+        if (state("craft") == PkgState.NOT_INSTALLED) { s.line("Pasang Craft Anything dulu."); return@runTask false }
+        fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
+        val keyFile = File(LinuxEnv.root, "root/.nexus-ai-key")
+        try {
+            val key = provider.apiKey.trim()
+            keyFile.writeText(key)
+            keyFile.setReadable(false, false)
+            keyFile.setReadable(true, true)
+            val model = provider.model.trim().let { if (it.isEmpty()) "" else " --model ${q(it)}" }
+            val keyArg = if (key.isEmpty()) "" else " --key-stdin < /root/.nexus-ai-key"
+            val cmd = "craft-anything-cli ai remove Nexus >/dev/null 2>&1; " +
+                "craft-anything-cli ai add Nexus --kind openai_compatible --base-url ${q(OpenAiClient.normalizeBase(provider.baseUrl))}" +
+                "$model$keyArg && craft-anything-cli ai test Nexus"
+            s.pct(20); s.line("▶ Mendaftarkan ${provider.name} (${provider.model})")
+            val rc = LinuxEnv.exec(cmd, timeoutSec = 180) { push(it.take(300)) }
+            if (rc != 0) s.line("GAGAL: cek alamat, model, dan kunci di tab Provider (kode $rc).")
+            rc == 0
+        } finally {
+            keyFile.delete()
+        }
+    }
+
     fun installPackage(id: String) {
         val pkg = packages.firstOrNull { it.id == id } ?: return
         runTask("Memasang ${pkg.title}") { s ->
             if (!LinuxEnv.isInstalled()) { s.line("Pasang Linux dulu."); return@runTask false }
             val src = File(LinuxEnv.root, "opt/nexus-src").also { it.mkdirs() }
+            listOf("apt-repair.sh", "nexus-doctor.sh").forEach { copyAssetDir("linux/$it", File(src, it)) }
             val (cmd, verify) = when (id) {
                 "rea" -> {
                     copyAssetDir("linux/rea-bridge", File(src, "rea-bridge"))
@@ -146,7 +175,7 @@ object LinuxManager {
                 }
                 "extras" -> {
                     copyAssetDir("linux/extras-inner.sh", File(src, "extras-inner.sh"))
-                    "bash /opt/nexus-src/extras-inner.sh" to "command -v rizin >/dev/null 2>&1 || command -v gdb >/dev/null 2>&1 || command -v objdump >/dev/null 2>&1"
+                    "bash /opt/nexus-src/extras-inner.sh" to "for t in gdb objdump apktool jadx apksigner; do command -v $t >/dev/null || exit 1; done"
                 }
                 else -> {
                     copyAssetDir("linux/craft-inner.sh", File(src, "craft-inner.sh"))
@@ -154,9 +183,10 @@ object LinuxManager {
                 }
             }
             s.pct(5); s.line("▶ Menjalankan pemasang di Linux (bisa 20–40 menit; colok charger, jangan tutup aplikasi)")
-            val rc = execInstall(cmd, 5)
+            val rc = execInstall("bash /opt/nexus-src/apt-repair.sh; $cmd", 5)
             if (rc != 0) { s.line("GAGAL: pemasang berhenti (kode $rc)."); return@runTask false }
             if (LinuxEnv.exec(verify, onLine = {}) != 0) { s.line("GAGAL: hasil pemasangan tidak lolos verifikasi."); return@runTask false }
+            stopBridge() // bridge dinyalakan ulang saat dipakai, dengan variabel alat yang baru
             File(stateDir, "$id.installed").writeText("1")
             File(stateDir, "$id.disabled").delete()
             true
@@ -170,8 +200,9 @@ object LinuxManager {
             val cmd = when (id) {
                 "rea" -> "pkill -f nexus-bridge.mjs 2>/dev/null; rm -rf /root/nexus-bridge /opt/tools/ghidra /opt/tools/jadx /opt/nexus-src/rea-bridge /root/.gradle /root/.cache; " +
                     "npm rm -g rea-agents >/dev/null 2>&1; sed -i '/# >>> nexus-bridge >>>/,/# <<< nexus-bridge <<</d' /root/.bashrc; true"
-                "extras" -> "rm -rf /root/.acs-extras /opt/rizin* /usr/local/bin/rizin* /opt/jadx-cli /usr/local/bin/jadx /opt/nexus-src/extras-inner.sh; " +
-                    "apt-get purge -y rizin gdb wabt tshark sigrok-cli binwalk apktool apksigner zipalign adb android-tools-adb >/dev/null 2>&1; apt-get autoremove -y >/dev/null 2>&1; apt-get clean; true"
+                "extras" -> "rm -rf /root/.acs-extras /opt/rizin* /usr/local/bin/rz* /usr/local/bin/rizin* /etc/ld.so.conf.d/rizin.conf /opt/jadx-cli /opt/apktool /opt/vineflower /opt/dotnet-tools /opt/playwright " +
+                    "/opt/kuna /usr/local/bin/kuna /usr/local/bin/jadx /usr/local/bin/apktool /usr/local/bin/vineflower /usr/local/bin/ilspycmd /usr/local/bin/chromium /opt/nexus-src/extras-inner.sh; " +
+                    "apt-get purge -y lldb rtl-433 dotnet-sdk-8.0 gdb wabt tshark sigrok-cli binwalk apktool apksigner zipalign adb android-tools-adb >/dev/null 2>&1; apt-get autoremove -y >/dev/null 2>&1; apt-get clean; true"
                 else -> "rm -rf /opt/craft-anything* /usr/local/bin/craft-anything-cli /root/.acs-craft /opt/nexus-src/craft-inner.sh; true"
             }
             s.pct(10); s.line("▶ Menghapus berkas ${pkg.title}")
@@ -303,6 +334,8 @@ object LinuxManager {
             "- Di luar folder sesi hanya path yang DISEBUT pengguna di chat yang bisa dijangkau. Jangan mencoba menembus folder lain.\n" +
             "- DILARANG memasang paket lewat linux_exec/debian_exec (apt, pip, npm, wget/curl unduhan). Untuk alat di daftar gunakan linux_package; " +
             "alat di luar daftar: jelaskan alat + perkiraan ukuran, lalu gunakan linux_package(action=apt, packages=...) yang meminta persetujuan pengguna.\n" +
+            "- Kuna hanya dipakai bila diminta: open_binary dengan provider_id=kuna. Bawaan tetap Ghidra.\n" +
+            "- Untuk mengecek alat yang benar-benar tersedia, jalankan `nexus-doctor` lewat linux_exec; jangan menebak.\n" +
             "- Sebelum menyimpulkan 'alat tidak ada', panggil linux_status dan baca daftar. Alat NONAKTIF/BELUM TERPASANG: jelaskan, lalu minta izin lewat linux_package " +
             "(action=enable atau install). Bila pengguna menolak: hentikan atau lanjut dengan tool bawaan Android; JANGAN ulangi permintaan.\n" +
             "- Bersihkan sampah (zip/tar/unduhan/hasil dekompilasi yang tak dibutuhkan) setelah selesai; hasil akhir tinggalkan di folder sesi.\n\n" +

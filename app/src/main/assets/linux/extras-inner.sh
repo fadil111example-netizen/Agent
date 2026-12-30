@@ -1,104 +1,141 @@
 #!/bin/bash
-# Alat tambahan REA (rizin, gdb, binutils, apktool, adb, wabt, tshark, binwalk, pwntools, ...). Dijalankan DI DALAM Ubuntu proot.
-# Diadaptasi dari skrip setup REA temanmu (bagian "extra tools").
+# Alat tambahan REA. Dijalankan DI DALAM Ubuntu proot. Aman dijalankan ulang.
 D=/root/.acs-extras; mkdir -p "$D"
-export DEBIAN_FRONTEND=noninteractive HOME=/root PATH=/usr/local/bin:$PATH
-ARCH=$(uname -m); WANT_EXTRAS=1
+export DEBIAN_FRONTEND=noninteractive HOME=/root
+ARCH=$(uname -m)
 step() { echo "##PROGRESS $1|$2"; }
 warn() { echo "PERINGATAN: $*"; }
 fail() { echo "GAGAL: $*"; exit 1; }
-step 8 "Memperbarui daftar paket"
-apt-get update || fail "apt-get update gagal"
-apt-get install -y --no-install-recommends ca-certificates curl xz-utils procps jq git unzip zip python3 make g++ aria2 meson ninja-build pkg-config >/dev/null 2>&1 || warn "sebagian paket dasar gagal dipasang"
-# Fast downloads: 16 parallel connections with resume (aria2), plain curl as fallback.
-dl() {
-  local url=$1 out=$2
-  if command -v aria2c >/dev/null 2>&1; then
-    aria2c --async-dns=false -x16 -s16 -k2M -c --max-tries=5 --retry-wait=3 --console-log-level=warn --summary-interval=0 \
-      --file-allocation=none -d "$(dirname "$out")" -o "$(basename "$out")" "$url" && return 0
-    echo "aria2 failed, falling back to curl"
-  fi
-  curl -fL -sS --retry 5 --retry-delay 3 -C - -o "$out" "$url"
+APT="apt-get -o DPkg::Lock::Timeout=180"
+have() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+# Berhasil ditentukan oleh status paket, bukan kode keluar apt. Pesan error asli ditampilkan.
+apt_one() {
+  local p=$1 try
+  for try in 1 2; do
+    $APT install -y --no-install-recommends "$p" >"$D/apt.log" 2>&1
+    have "$p" && return 0
+    bash /opt/nexus-src/apt-repair.sh
+    have "$p" && return 0
+  done
+  warn "paket $p gagal: $(grep -E '^(E:|dpkg: error)' "$D/apt.log" | head -n3 | tr '\n' ' ' | cut -c1-260)"
+  return 1
+}
+dl() { curl -fL -sS --retry 5 --retry-delay 3 --retry-all-errors -C - -o "$2" "$1"; }
+asset() { # repo, regex nama berkas
+  curl -fsSL --retry 3 "https://api.github.com/repos/$1/releases/latest" 2>/dev/null \
+    | jq -r --arg re "$2" '.assets[] | select(.name | test($re)) | .browser_download_url' | head -n1
 }
 
+step 4 "Memulihkan dan memperbarui daftar paket"
+bash /opt/nexus-src/apt-repair.sh
+$APT update || fail "apt-get update gagal (cek internet)"
+echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections 2>/dev/null || true
 
-EXTRAS_OK=""
-step 20 "Extra tools REA can drive (rizin, gdb, objdump, wabt, tshark, sigrok, binwalk, apktool, adb, pwntools, mitmproxy)"
-if [ "$WANT_EXTRAS" = 1 ]; then
-  echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections 2>/dev/null || true
-  for P in binutils rizin gdb wabt tshark sigrok-cli binwalk apktool apksigner zipalign default-jre-headless adb android-tools-adb python3-pip python3-venv; do
-    if apt-get install -y --no-install-recommends "$P" >/dev/null 2>&1; then EXTRAS_OK="$EXTRAS_OK $P"
-    else warn "apt package $P is not available on this system (skipped)."; fi
-  done
-  step 50 "Paket Python"
-  # Build helpers some Python packages need to compile.
-  apt-get install -y --no-install-recommends python3-dev libffi-dev libssl-dev pkg-config >/dev/null 2>&1 || true
-  for PY in pwntools mitmproxy unblob; do
-    if pip3 show "$PY" >/dev/null 2>&1; then EXTRAS_OK="$EXTRAS_OK $PY"
-    elif pip3 install --break-system-packages --ignore-installed -q "$PY" >"$D/pip_$PY.log" 2>&1; then EXTRAS_OK="$EXTRAS_OK $PY"
-    else warn "pip package $PY failed: $(grep -iE 'error|no matching|failed' "$D/pip_$PY.log" | tail -n1 | cut -c1-160)"; fi
-  done
-  step 70 "Menyiapkan rizin"
-  # rizin is not in Ubuntu's apt for this release: use the project's static build, else build its release source.
-  if ! command -v rizin >/dev/null 2>&1; then
-    case "$ARCH" in aarch64|arm64) RZ_PAT='static.*aarch64|aarch64.*static' ;; *) RZ_PAT='static.*x86_64|x86_64.*static' ;; esac
-    RZ_INFO=$(curl -fsSL --retry 3 https://api.github.com/repos/rizinorg/rizin/releases/latest 2>/dev/null | python3 -c '
-import json, sys, re
-pat = sys.argv[1]
-try:
-    r = json.load(sys.stdin)
-    static = src = ""
-    for a in r.get("assets", []):
-        n = a.get("name", "")
-        if not static and re.search(pat, n) and n.endswith((".tar.xz", ".tar.gz")):
-            static = a["browser_download_url"]
-        if not src and re.match(r"rizin-src-.*\.tar\.xz$", n):
-            src = a["browser_download_url"]
-    print(r.get("tag_name", ""))
-    print(static)
-    print(src)
-except Exception:
-    pass
-' "$RZ_PAT")
-    RZ_TAG=$(printf '%s\n' "$RZ_INFO" | sed -n 1p)
-    RZ_STATIC=$(printf '%s\n' "$RZ_INFO" | sed -n 2p)
-    RZ_SRC=$(printf '%s\n' "$RZ_INFO" | sed -n 3p)
-    if [ -n "$RZ_STATIC" ] && dl "$RZ_STATIC" /tmp/rizin.tar && mkdir -p /opt/rizin && tar -xf /tmp/rizin.tar -C /opt/rizin; then
-      RZ_BIN=$(find /opt/rizin -type f -name rizin -perm -u+x 2>/dev/null | head -n1)
-      [ -n "$RZ_BIN" ] && ln -sfn "$RZ_BIN" /usr/local/bin/rizin
-      rm -f /tmp/rizin.tar
+step 8 "Paket dasar"
+for P in ca-certificates curl xz-utils procps jq git unzip zip file python3 python3-pip python3-venv python3-dev libffi-dev libssl-dev make g++ cmake meson ninja-build pkg-config; do apt_one "$P"; done
+
+step 20 "Alat analisis (apt)"
+for P in default-jre-headless binutils gdb lldb wabt tshark sigrok-cli binwalk rtl-433 apktool apksigner zipalign adb; do
+  echo "  - $P"; apt_one "$P"
+done
+
+step 45 "Paket Python"
+for PY in pwntools mitmproxy unblob frida-tools; do
+  echo "  - $PY"
+  pip3 show "$PY" >/dev/null 2>&1 && continue
+  pip3 install --break-system-packages --ignore-installed -q "$PY" >"$D/pip_$PY.log" 2>&1 \
+    || warn "pip $PY gagal: $(grep -iE 'error|no matching' "$D/pip_$PY.log" | tail -n1 | cut -c1-200)"
+done
+
+step 55 "Rizin (di-build dari sumber resmi, 10-30 menit)"
+if ! rizin -v >/dev/null 2>&1; then
+  SRC=$(asset rizinorg/rizin '^rizin-src-.*\.tar\.xz$')
+  if [ -n "$SRC" ] && dl "$SRC" /tmp/rizin-src.tar.xz; then
+    rm -rf /tmp/rizin-src && mkdir -p /tmp/rizin-src && tar -xf /tmp/rizin-src.tar.xz -C /tmp/rizin-src --strip-components=1
+    if ( cd /tmp/rizin-src && meson setup build --prefix=/opt/rizin -Dbuildtype=release >"$D/rizin_build.log" 2>&1 \
+         && ninja -C build -j2 >>"$D/rizin_build.log" 2>&1 && ninja -C build install >>"$D/rizin_build.log" 2>&1 ); then
+      for B in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do [ -x "/opt/rizin/bin/$B" ] && ln -sfn "/opt/rizin/bin/$B" "/usr/local/bin/$B"; done
+      find /opt/rizin -name 'librz_*.so*' -printf '%h\n' | sort -u > /etc/ld.so.conf.d/rizin.conf; ldconfig
+    else
+      warn "build rizin gagal:"; grep -iE 'error' "$D/rizin_build.log" | head -n5
     fi
-    if ! command -v rizin >/dev/null 2>&1 && [ -n "$RZ_SRC" ] && [ ! -f "$D/rizin_failed_$RZ_TAG" ]; then
-      echo "Building rizin $RZ_TAG from source (10-30 minutes, runs once per version)"
-      RZLOG="$D/rizin_build.log"
-      if apt-get install -y --no-install-recommends meson ninja-build cmake >/dev/null 2>&1 \
-         && dl "$RZ_SRC" /tmp/rizin-src.tar.xz \
-         && rm -rf /tmp/rizin-src && mkdir -p /tmp/rizin-src && tar -xf /tmp/rizin-src.tar.xz -C /tmp/rizin-src --strip-components=1 \
-         && ( cd /tmp/rizin-src && meson setup build --prefix=/opt/rizin -Dbuildtype=release >"$RZLOG" 2>&1 \
-              && timeout 3600 ninja -C build -j2 >>"$RZLOG" 2>&1 && ninja -C build install >>"$RZLOG" 2>&1 ) \
-         && [ -x /opt/rizin/bin/rizin ]; then
-        ln -sfn /opt/rizin/bin/rizin /usr/local/bin/rizin
-        for B in rz-bin rz-asm rz-hash rz-diff rz-find; do [ -x "/opt/rizin/bin/$B" ] && ln -sfn "/opt/rizin/bin/$B" "/usr/local/bin/$B"; done
-      else
-        touch "$D/rizin_failed_$RZ_TAG"
-        warn "rizin source build failed: $(grep -iE 'error|not found|failed' "$RZLOG" 2>/dev/null | tail -n1 | cut -c1-160). Everything else works without rizin."
-      fi
-      rm -rf /tmp/rizin-src /tmp/rizin-src.tar.xz
-    fi
-    if command -v rizin >/dev/null 2>&1; then EXTRAS_OK="$EXTRAS_OK rizin"
-    else warn "rizin is not installed (no apt package, no static build)."; fi
+    rm -rf /tmp/rizin-src /tmp/rizin-src.tar.xz
+  else warn "sumber rizin tidak bisa diunduh."; fi
+fi
+
+step 68 "JADX dan Apktool versi terbaru"
+JADX=""
+[ -x /opt/jadx-cli/bin/jadx ] || JADX=$(asset skylot/jadx '^jadx-[0-9.]+\.zip$')
+if [ -x /opt/jadx-cli/bin/jadx ]; then ln -sfn /opt/jadx-cli/bin/jadx /usr/local/bin/jadx
+elif [ -n "$JADX" ] && dl "$JADX" /tmp/jadx.zip; then
+  rm -rf /opt/jadx-cli && mkdir -p /opt/jadx-cli && unzip -q /tmp/jadx.zip -d /opt/jadx-cli && chmod +x /opt/jadx-cli/bin/jadx && ln -sfn /opt/jadx-cli/bin/jadx /usr/local/bin/jadx
+else warn "jadx gagal diunduh."; fi
+rm -f /tmp/jadx.zip
+mkdir -p /opt/apktool
+AT=""
+[ -f /opt/apktool/apktool.jar ] || AT=$(asset iBotPeaches/Apktool '^apktool_[0-9.]+\.jar$')
+if [ -f /opt/apktool/apktool.jar ]; then :
+elif [ -n "$AT" ] && dl "$AT" /opt/apktool/apktool.new && unzip -tq /opt/apktool/apktool.new >/dev/null 2>&1; then
+  mv /opt/apktool/apktool.new /opt/apktool/apktool.jar
+  printf '#!/bin/sh\nexec java -jar /opt/apktool/apktool.jar "$@"\n' > /usr/local/bin/apktool; chmod +x /usr/local/bin/apktool
+else rm -f /opt/apktool/apktool.new; warn "apktool terbaru gagal diunduh; memakai versi apt."; fi
+
+step 74 "Vineflower"
+VF=""
+[ -f /opt/vineflower/vineflower.jar ] || VF=$(asset Vineflower/vineflower '^vineflower-[0-9.]+\.jar$')
+if [ -f /opt/vineflower/vineflower.jar ]; then :
+elif [ -n "$VF" ] && mkdir -p /opt/vineflower && dl "$VF" /opt/vineflower/vineflower.new; then
+  mv /opt/vineflower/vineflower.new /opt/vineflower/vineflower.jar
+  printf '#!/bin/sh\nexec java -jar /opt/vineflower/vineflower.jar "$@"\n' > /usr/local/bin/vineflower; chmod +x /usr/local/bin/vineflower
+else warn "vineflower gagal diunduh."; fi
+
+step 78 "ILSpy (.NET)"
+if apt_one dotnet-sdk-8.0; then
+  export DOTNET_GCHeapHardLimit=0x20000000 DOTNET_CLI_TELEMETRY_OPTOUT=1
+  [ -x /opt/dotnet-tools/ilspycmd ] || dotnet tool install ilspycmd --tool-path /opt/dotnet-tools --version 9.1.0.7988 >"$D/ilspy.log" 2>&1 \
+    || warn "ilspycmd gagal: $(tail -n2 "$D/ilspy.log" | tr '\n' ' ' | cut -c1-200)"
+  if [ -x /opt/dotnet-tools/ilspycmd ]; then
+    printf '#!/bin/sh\nexport DOTNET_GCHeapHardLimit=0x20000000 DOTNET_ROLL_FORWARD=Major\nexec /opt/dotnet-tools/ilspycmd "$@"\n' > /usr/local/bin/ilspycmd; chmod +x /usr/local/bin/ilspycmd
   fi
-else
-  echo "skipped"
 fi
-step 90 "Menyiapkan JADX CLI"
-if ! command -v jadx >/dev/null 2>&1; then
-  JADX_ZIP=$(curl -fsSL --retry 3 https://api.github.com/repos/skylot/jadx/releases/latest 2>/dev/null \
-    | jq -r '.assets[] | select(.name | test("^jadx-[0-9.]+\\.zip$")) | .browser_download_url' | head -n1)
-  if [ -n "$JADX_ZIP" ] && dl "$JADX_ZIP" /tmp/jadx.zip && rm -rf /opt/jadx-cli && mkdir -p /opt/jadx-cli \
-     && unzip -q /tmp/jadx.zip -d /opt/jadx-cli && chmod +x /opt/jadx-cli/bin/jadx; then
-    ln -sfn /opt/jadx-cli/bin/jadx /usr/local/bin/jadx; EXTRAS_OK="$EXTRAS_OK jadx"
-  else warn "jadx CLI gagal dipasang."; fi
-  rm -f /tmp/jadx.zip
+
+step 85 "Chromium"
+export PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+if [ -x /usr/local/bin/chromium ]; then :
+elif pip3 install --break-system-packages --ignore-installed -q playwright >"$D/pw.log" 2>&1 \
+   && python3 -m playwright install --with-deps chromium >>"$D/pw.log" 2>&1; then
+  CH=$(find /opt/playwright -type f -name chrome -path '*chrome-linux*' | head -n1)
+  if [ -n "$CH" ]; then printf '#!/bin/sh\nexec "%s" --no-sandbox --headless=new "$@"\n' "$CH" > /usr/local/bin/chromium; chmod +x /usr/local/bin/chromium; fi
+else warn "chromium gagal: $(grep -iE 'error|fail' "$D/pw.log" | tail -n1 | cut -c1-200)"; fi
+
+step 92 "Wakaru"
+[ -s /root/.nvm/nvm.sh ] && . /root/.nvm/nvm.sh
+command -v npm >/dev/null 2>&1 || apt_one npm
+command -v wakaru >/dev/null 2>&1 || npm install -g @wakaru/cli >"$D/wakaru.log" 2>&1 || warn "wakaru gagal: $(tail -n1 "$D/wakaru.log" | cut -c1-160)"
+
+step 95 "Kuna"
+if ! /opt/kuna/kuna --version >/dev/null 2>&1; then
+  pick() { # tag API
+    curl -fsSL --retry 3 "https://api.github.com/repos/Noelo-Lab/kuna/releases/$1" 2>/dev/null \
+      | jq -r '.assets[].browser_download_url' | grep -i linux | grep -Ei 'aarch64|arm64' | grep -Eiv 'specs|ghidra|sha256' | head -n1
+  }
+  KU=$(pick tags/v1.1000); [ -n "$KU" ] || KU=$(pick latest)
+  rm -rf /tmp/kuna && mkdir -p /tmp/kuna /opt/kuna
+  if [ -n "$KU" ] && dl "$KU" "/tmp/kuna/${KU##*/}"; then
+    case "$KU" in
+      *.zip) unzip -q "/tmp/kuna/${KU##*/}" -d /tmp/kuna/x ;;
+      *.tar.*|*.tgz) mkdir -p /tmp/kuna/x && tar -xf "/tmp/kuna/${KU##*/}" -C /tmp/kuna/x ;;
+      *) mkdir -p /tmp/kuna/x && cp "/tmp/kuna/${KU##*/}" /tmp/kuna/x/kuna ;;
+    esac
+    BIN=$(find /tmp/kuna/x -type f -name kuna | head -n1)
+    [ -n "$BIN" ] && install -m 755 "$BIN" /opt/kuna/kuna
+  fi
+  rm -rf /tmp/kuna
+  if /opt/kuna/kuna --version >/dev/null 2>&1; then ln -sfn /opt/kuna/kuna /usr/local/bin/kuna
+  else warn "kuna gagal dipasang (rilis: ${KU:-tidak ditemukan})."; rm -f /opt/kuna/kuna; fi
 fi
-echo "##PROGRESS 100|Selesai. Terpasang:$EXTRAS_OK"
+
+install -m 755 /opt/nexus-src/nexus-doctor.sh /usr/local/bin/nexus-doctor
+step 97 "Memeriksa hasil"
+nexus-doctor
+echo "##PROGRESS 100|Selesai. Lihat daftar di atas."

@@ -29,6 +29,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.content.Intent
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import com.nexus.agent.terminal.TerminalActivity
 import com.nexus.agent.linux.LinuxEnv
@@ -39,6 +42,10 @@ import com.nexus.agent.linux.LinuxManager
 fun LinuxCard(vm: AppViewModel) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val data by vm.data.collectAsState()
+    val provider = data.providers.firstOrNull { it.id == data.settings.activeProviderId && it.enabled }
+        ?: data.providers.firstOrNull { it.enabled }
+    val clipboard = LocalClipboardManager.current
     val busy by LinuxManager.busy.collectAsState()
     val progress by LinuxManager.progress.collectAsState()
     val log by LinuxManager.log.collectAsState()
@@ -98,6 +105,12 @@ fun LinuxCard(vm: AppViewModel) {
                                 Button(onClick = { LinuxManager.installPackage(p.id) }, enabled = busy == null) { Text("Install") }
                             } else {
                                 OutlinedButton(onClick = { confirm = p.id }, enabled = busy == null) { Text("Uninstall") }
+                                Button(onClick = { LinuxManager.installPackage(p.id) }, enabled = busy == null) { Text("Pasang ulang") }
+                            }
+                        }
+                        if (p.id == "craft" && installedPkg) {
+                            OutlinedButton(onClick = { provider?.let { LinuxManager.connectCraftAi(it) } }, enabled = busy == null && provider != null) {
+                                Text(if (provider == null) "Tambah provider dulu" else "Hubungkan AI: ${provider.name}")
                             }
                         }
                     }
@@ -108,11 +121,16 @@ fun LinuxCard(vm: AppViewModel) {
                 LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
             }
             if (log.isNotEmpty()) {
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log.joinToString("\n").takeLast(100_000))) }) {
+                    Text("Salin log")
+                }
                 Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState(Int.MAX_VALUE))) {
-                    Text(
-                        log.takeLast(40).joinToString("\n"),
-                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = cs.onSurfaceVariant,
-                    )
+                    SelectionContainer {
+                        Text(
+                            log.takeLast(200).joinToString("\n"),
+                            fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = cs.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

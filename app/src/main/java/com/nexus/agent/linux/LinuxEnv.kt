@@ -78,19 +78,60 @@ object LinuxEnv {
         return specs
     }
 
+    /** JDK terbaru yang ada di rootfs (path versi Linux-nya), atau null bila belum ada. */
+    private fun javaHome(): String? = listOf("usr/lib/jvm", "opt/tools").flatMap { base ->
+        File(root, base).listFiles().orEmpty().mapNotNull { d ->
+            val version = Regex("(?:java-|jdk-)(\\d+)(?:-openjdk.*)?").matchEntire(d.name)?.groupValues?.get(1)?.toIntOrNull()
+            if (version != null && File(d, "bin/javac").exists()) version to "/$base/${d.name}" else null
+        }
+    }.maxByOrNull { it.first }?.second
+
+    /** Ghidra tetap bawaan; tanpa ini REA menganggap "ambiguous" bila dua decompiler aktif. */
+    private fun kunaEnv(): List<String> =
+        if (File(root, "opt/kuna/kuna").exists()) listOf("REA_KUNA_COMMAND=/opt/kuna/kuna", "REA_ANALYSIS_PROVIDER=ghidra")
+        else emptyList()
+
+    private val guestPath: String
+        get() = listOfNotNull(
+            javaHome()?.let { "$it/bin" },
+            "/root/.local/bin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
+            "/opt/tools/ghidra/support",
+        ).joinToString(":")
+
+    /** Variabel untuk shell login (/etc/profile menimpa PATH) dan nama grup Android agar `groups` tidak protes. */
+    fun prepareRuntime() {
+        if (!isInstalled()) return
+        runCatching {
+            val java = javaHome()?.let { "export JAVA_HOME=$it\n" }.orEmpty()
+            File(root, "etc/profile.d").mkdirs()
+            File(root, "etc/profile.d/nexus.sh").writeText(
+                java + kunaEnv().joinToString("") { "export $it\n" } + "export GHIDRA_INSTALL_DIR=/opt/tools/ghidra\nexport PLAYWRIGHT_BROWSERS_PATH=/opt/playwright\n" +
+                    "export PATH=$guestPath\n[ -s /root/.nvm/nvm.sh ] && . /root/.nvm/nvm.sh >/dev/null 2>&1\ntrue\n",
+            )
+            val group = File(root, "etc/group")
+            val known = group.readLines().mapNotNull { it.split(':').getOrNull(2) }.toSet()
+            val mine = File("/proc/self/status").readLines().firstOrNull { it.startsWith("Groups:") }
+                ?.removePrefix("Groups:")?.trim()?.split(Regex("\\s+")).orEmpty()
+            val missing = mine.filter { it.toLongOrNull() != null && it !in known }
+            if (missing.isNotEmpty()) group.appendText(missing.joinToString("") { "android_$it:x:$it:\n" })
+        }
+    }
+
     fun prootArgs(binds: List<String>, cwd: String, inner: List<String>): List<String> {
         val a = mutableListOf(prootBin.path, "--kill-on-exit", "--link2symlink", "-0", "-r", root.path)
         val fixed = listOf(
             "/dev", "/dev/urandom:/dev/random", "/proc", "/proc/self/fd:/dev/fd",
-            "/proc/self/fd/0:/dev/stdin", "/proc/self/fd/1:/dev/stdout", "/proc/self/fd/2:/dev/stderr",
             "/sys", "${File(root, "tmp").path}:/dev/shm",
         )
         (fixed + ensureFakes() + binds).forEach { a += "-b"; a += it }
         a += listOf(
             "-w", cwd, "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash",
             "LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=/tmp", "DEBIAN_FRONTEND=noninteractive", "NEXUS_IN_LINUX=1",
-            "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH=$guestPath",
+            "GHIDRA_INSTALL_DIR=/opt/tools/ghidra", "PLAYWRIGHT_BROWSERS_PATH=/opt/playwright",
         )
+        javaHome()?.let { a += "JAVA_HOME=$it" }
+        a += kunaEnv()
         a += inner
         return a
     }
@@ -115,6 +156,7 @@ object LinuxEnv {
         onLine: (String) -> Unit,
     ): Int {
         // Penanda unik yang diwarisi semua proses anak, supaya Stop/timeout bisa mematikan seluruhnya.
+        prepareRuntime()
         val job = "NEXUS_JOB=" + UUID.randomUUID()
         val p = builder(prootArgs(binds, cwd, listOf(job, "/bin/bash", "-c", command))).start()
         try {

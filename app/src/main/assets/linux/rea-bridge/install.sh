@@ -82,14 +82,13 @@ node_ok() {
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
 say "Memeriksa Node.js (REA butuh 22.23.4+ / 24.22.1+ / 26.12.1+)…"
-if ! node_ok; then
-  say "Node.js belum memenuhi syarat → memasang Node 22 lewat nvm…"
+node_24() { node_ok && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]; }
+if ! node_24; then
+  say "Node.js belum memenuhi syarat → memasang Node 24 lewat nvm…"
   [ -s "$NVM_DIR/nvm.sh" ] || curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
   # shellcheck disable=SC1091
   . "$NVM_DIR/nvm.sh"
-  nvm install 22
-  nvm alias default 22
-  nvm use 22 >/dev/null
+  nvm install 24 && nvm alias default 24 && nvm use 24 >/dev/null || warn "Node 24 gagal dipasang."
 fi
 node_ok || die "Node.js $(node -v 2>/dev/null || echo '?') tidak memenuhi syarat REA. Pasang Node 22.23.4+ lalu ulangi."
 ok "Node: $(node -v) · npm: $(npm -v)"
