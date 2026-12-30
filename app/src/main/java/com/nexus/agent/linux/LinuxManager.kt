@@ -175,7 +175,7 @@ object LinuxManager {
                 }
                 "extras" -> {
                     copyAssetDir("linux/extras-inner.sh", File(src, "extras-inner.sh"))
-                    "bash /opt/nexus-src/extras-inner.sh" to "for t in gdb objdump apktool jadx apksigner; do command -v $t >/dev/null || exit 1; done"
+                    "bash /opt/nexus-src/extras-inner.sh" to "for t in gdb objdump apktool jadx apksigner; do command -v \$t >/dev/null || exit 1; done"
                 }
                 else -> {
                     copyAssetDir("linux/craft-inner.sh", File(src, "craft-inner.sh"))
