@@ -52,6 +52,15 @@ if ! rizin -v >/dev/null 2>&1; then
   SRC=$(asset rizinorg/rizin '^rizin-src-.*\.tar\.xz$')
   if [ -n "$SRC" ] && dl "$SRC" /tmp/rizin-src.tar.xz; then
     rm -rf /tmp/rizin-src && mkdir -p /tmp/rizin-src && tar -xf /tmp/rizin-src.tar.xz -C /tmp/rizin-src --strip-components=1
+    : > "$D/rizin_build.log"
+    # Laporan tiap 30 detik agar pemasangan tidak terlihat diam.
+    ( T=0; while sleep 30; do T=$((T+30))
+        N=$(grep -oE '^\[[0-9]+/[0-9]+\]' "$D/rizin_build.log" | tail -n1 | tr -d '[]')
+        if [ -n "$N" ]; then
+          echo "##PROGRESS $((55 + 12 * ${N%/*} / ${N#*/}))|Meng-compile Rizin: file $N, sudah $((T/60)) menit $((T%60)) detik"
+        else echo "  Menyiapkan build Rizin, sudah $((T/60)) menit $((T%60)) detik"; fi
+      done ) &
+    HB=$!
     if ( cd /tmp/rizin-src && meson setup build --prefix=/opt/rizin -Dbuildtype=release >"$D/rizin_build.log" 2>&1 \
          && ninja -C build -j2 >>"$D/rizin_build.log" 2>&1 && ninja -C build install >>"$D/rizin_build.log" 2>&1 ); then
       for B in rizin rz-bin rz-asm rz-hash rz-diff rz-find rz-ax; do [ -x "/opt/rizin/bin/$B" ] && ln -sfn "/opt/rizin/bin/$B" "/usr/local/bin/$B"; done
@@ -59,6 +68,7 @@ if ! rizin -v >/dev/null 2>&1; then
     else
       warn "build rizin gagal:"; grep -iE 'error' "$D/rizin_build.log" | head -n5
     fi
+    kill "$HB" 2>/dev/null
     rm -rf /tmp/rizin-src /tmp/rizin-src.tar.xz
   else warn "sumber rizin tidak bisa diunduh."; fi
 fi

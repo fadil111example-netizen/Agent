@@ -530,6 +530,28 @@ class AppViewModel : ViewModel() {
         store.update { d -> d.copy(skills = d.skills.filter { it.id != id }) }
     }
 
+    /** Pasang paket skill yang ikut di dalam APK. Aman ditekan ulang: skill lama diperbarui, tidak digandakan. */
+    fun installSkillPack() {
+        viewModelScope.launch {
+            try {
+                val pack = withContext(Dispatchers.IO) {
+                    val am = Graph.app.assets
+                    am.list("skills").orEmpty().sorted().map { file ->
+                        val text = am.open("skills/$file").bufferedReader().use { it.readText() }
+                        parseSkillFile(text, "bawaan/$file")
+                    }
+                }
+                pack.forEach { skill ->
+                    val old = data.value.skills.firstOrNull { it.source == skill.source }
+                    saveSkill(if (old != null) skill.copy(id = old.id, enabled = old.enabled) else skill)
+                }
+                toast(pack.size.toString() + " skill Nexus terpasang")
+            } catch (e: Exception) {
+                toast("Gagal memasang skill: " + e.message)
+            }
+        }
+    }
+
     fun importSkill(url: String) {
         viewModelScope.launch {
             try {

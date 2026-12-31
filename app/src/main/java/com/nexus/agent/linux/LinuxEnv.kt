@@ -101,6 +101,7 @@ object LinuxEnv {
     /** Variabel untuk shell login (/etc/profile menimpa PATH) dan nama grup Android agar `groups` tidak protes. */
     fun prepareRuntime() {
         if (!isInstalled()) return
+        runCatching { writeChromiumLauncher() }
         runCatching {
             val java = javaHome()?.let { "export JAVA_HOME=$it\n" }.orEmpty()
             File(root, "etc/profile.d").mkdirs()
@@ -117,6 +118,23 @@ object LinuxEnv {
         }
     }
 
+    /** Chromium di proot hanya bisa jalan tanpa sandbox. Peluncur ditulis ulang agar argumennya selalu benar. */
+    private fun writeChromiumLauncher() {
+        val chrome = File(root, "opt/playwright").walkTopDown().maxDepth(3).firstOrNull {
+            it.name == "chrome" && it.isFile && it.parentFile?.name?.startsWith("chrome-linux") == true
+        } ?: return
+        val guest = "/" + chrome.relativeTo(root).path
+        val script = "#!/bin/sh\nexec \"" + guest + "\" --no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage " +
+            "--disable-gpu --no-zygote --headless=new \"\$@\"\n"
+        listOf("chromium", "chromium-browser", "google-chrome").forEach { name ->
+            val launcher = File(root, "usr/local/bin/" + name)
+            if (!launcher.exists() || launcher.readText() != script) {
+                launcher.writeText(script)
+                launcher.setExecutable(true, false)
+            }
+        }
+    }
+
     fun prootArgs(binds: List<String>, cwd: String, inner: List<String>): List<String> {
         val a = mutableListOf(prootBin.path, "--kill-on-exit", "--link2symlink", "-0", "-r", root.path)
         val fixed = listOf(
@@ -128,7 +146,7 @@ object LinuxEnv {
             "-w", cwd, "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash",
             "LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=/tmp", "DEBIAN_FRONTEND=noninteractive", "NEXUS_IN_LINUX=1",
             "PATH=$guestPath",
-            "GHIDRA_INSTALL_DIR=/opt/tools/ghidra", "PLAYWRIGHT_BROWSERS_PATH=/opt/playwright",
+            "GHIDRA_INSTALL_DIR=/opt/tools/ghidra", "PLAYWRIGHT_BROWSERS_PATH=/opt/playwright", "CHROME_PATH=/usr/local/bin/chromium",
         )
         javaHome()?.let { a += "JAVA_HOME=$it" }
         a += kunaEnv()

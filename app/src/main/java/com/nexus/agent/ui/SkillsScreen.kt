@@ -99,6 +99,11 @@ fun SkillsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
+        item(key = "pack") {
+            Button(onClick = { vm.installSkillPack() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Pasang paket skill Nexus")
+            }
+        }
         if (data.skills.isEmpty()) {
             item(key = "empty") {
                 NxCard {
