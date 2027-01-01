@@ -168,6 +168,14 @@ class AppViewModel : ViewModel() {
         store.update { d -> d.copy(sessions = d.sessions.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }) }
     }
 
+    /** Pakai sesi yang sudah terikat ke folder proyek (atau buat baru), lalu kirim prompt. */
+    fun askAboutProject(project: File, prompt: String): String {
+        val existing = data.value.sessions.firstOrNull { it.projectPath == project.absolutePath && it.mode == MODE_BUILD }
+        val id = existing?.id ?: newSession(project.absolutePath, project.name, MODE_BUILD)
+        if (id !in engine.running.value) send(id, prompt) else toast("Agen masih bekerja di sesi ini")
+        return id
+    }
+
     fun send(id: String, text: String, attachments: List<Attachment> = emptyList()) = engine.send(id, text, attachments)
     fun stop(id: String) = engine.stop(id)
     fun regenerate(id: String) = engine.regenerate(id)

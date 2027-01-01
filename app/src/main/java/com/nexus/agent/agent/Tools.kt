@@ -82,6 +82,7 @@ private fun JsonObject.int(key: String, def: Int): Int =
 val WRITE_TOOL_KEYS = setOf(
     "write_file", "edit_file", "shell", "workspace_write", "workspace_delete",
     "make_dir", "delete_path", "move_path", "copy_path", "linux_exec", "linux_package",
+    "toolchain_install", "build_project", "apk_decompile", "apk_rebuild",
 )
 
 object ToolRegistry {
@@ -111,6 +112,7 @@ object ToolRegistry {
         val list = mutableListOf<AgentTool>()
         list += builtin(ctx, fs, session?.id.orEmpty()).filter { !plan || it.readOnly }
         // Linux lokal: status / eksekusi terkurung folder sesi / permintaan pasang (selalu minta izin).
+        list += com.nexus.agent.studio.StudioTools.tools(session).filter { !plan || it.readOnly }
         if (!plan) list += com.nexus.agent.linux.LinuxTools.tools(session) else list += com.nexus.agent.linux.LinuxTools.tools(session).filter { it.readOnly }
         val linuxBinds = com.nexus.agent.linux.LinuxManager.sessionBinds(session)
         val used = list.map { it.key }.toMutableSet()

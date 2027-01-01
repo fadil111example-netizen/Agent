@@ -18,13 +18,37 @@ Aplikasi Android native — **Kotlin + Jetpack Compose + resource XML** — beru
 - **Tema**: 6 palet warna, Sistem / Terang / Gelap / AMOLED.
 - **Tool bawaan**: kalkulator, tanggal, info perangkat, HTTP GET, shell, dan tool file lengkap (tree, baca, tulis, edit, grep, glob, salin, pindah, hapus), analisis/diagnosis/audit proyek.
 
+## Baru di v2.0
+
+| Fitur | Cara pakai |
+|---|---|
+| **Studio** (IDE) | Tab Studio: template Compose, XML (Kotlin/Java), NDK C++, Kotlin, Java, Python, Node, C++, Web · impor ZIP · `git clone` · buka folder |
+| **Editor kode** | Highlight Kotlin/Java/XML/smali/Gradle/C++/Python/JS, tab berkas, undo/redo, cari & ganti, cari di proyek, mode halaman untuk berkas besar, simpan otomatis |
+| **Build & jalankan** | Tombol ▶: build APK / jalankan program, error bisa diketuk ke barisnya, **Perbaiki dengan AI**, pasang APK |
+| **Toolchain** | JDK 17/21, Android SDK 34+35, Gradle (versi mengikuti wrapper), NDK 28.2.13676358, CMake, APK Lab |
+| **APK Lab** | Buka APK (juga lewat "Buka dengan…"): info, izin, komponen, berkas, XML biner, kelas DEX; bongkar smali/resource/Java; smali → Java; rakit, zipalign, tanda tangan |
+| **Agen** | Tool baru: `toolchain_status`, `toolchain_install`, `build_project`, `apk_decompile`, `apk_rebuild` |
+
+### Memulai
+Studio → **Pasang sekarang** (Linux + JDK 17 + SDK + Gradle, ± 2,5 GB ruang kosong). NDK, CMake, dan APK Lab dipasang dari **Kelola komponen**.
+Toolchain hanya untuk perangkat **arm64**.
+
+### Sumber alat arm64
+- aapt2/aidl/zipalign: [lzhiyong/android-sdk-tools](https://github.com/lzhiyong/android-sdk-tools) 35.0.2
+- NDK r28c: [HomuHomu833/android-ndk-custom](https://github.com/HomuHomu833/android-ndk-custom) (bundel NDK 28 dari acs-build-system tidak dipakai karena berupa program ekstraktor yang meminta token)
+- apktool 2.11.1, JADX 1.5.1, Gradle resmi, cmdline-tools resmi Google
+
+### Batasan
+- APK hasil rakit ulang ditandatangani kunci lokal, jadi aplikasi asli harus di-uninstall sebelum memasangnya.
+- APK yang memakai proteksi/anti-tamper bisa gagal dirakit atau menolak berjalan.
+- Java hasil JADX hanya untuk dibaca; perubahan dilakukan di smali.
+
 ## Build lokal
 
 Butuh JDK 17 dan Android SDK (API 34).
 
 ```bash
-cd android
-gradle assembleDebug
+./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -32,7 +56,7 @@ Atau buka folder `android/` dengan Android Studio (Koala atau lebih baru) lalu j
 
 ## Build di GitHub Actions
 
-Workflow ada di `.github/workflows/android.yml` (root repo). Push ke `main`/`master` atau jalankan manual
+Workflow ada di `.github/workflows/build.yml` (root repo). Push ke `main`/`master` atau jalankan manual
 lewat **Run workflow**, lalu unduh APK dari artifact `apk-debug` di tab **Actions**.
 
 Tanda tangan release sendiri (opsional) didukung lewat variabel lingkungan build:

@@ -98,7 +98,7 @@ fun NxCard(
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = shape,
-            color = cs.surfaceContainer,
+            color = cs.surfaceContainer.copy(alpha = 0.94f),
             border = BorderStroke(1.dp, cs.outlineVariant),
             content = content,
         )

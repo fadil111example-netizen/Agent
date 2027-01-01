@@ -23,6 +23,8 @@ import androidx.core.view.WindowCompat
 data class Palette(val id: String, val name: String, val light: Color, val dark: Color, val accent: Color)
 
 val Palettes = listOf(
+    Palette("nebula", "Nebula", Color(0xFF6D28D9), Color(0xFFC4B5FD), Color(0xFFF472B6)),
+    Palette("cyber", "Cyber", Color(0xFF0E7490), Color(0xFF67E8F9), Color(0xFFA3E635)),
     Palette("aurora", "Aurora", Color(0xFF5B3DF5), Color(0xFFB8A4FF), Color(0xFF22D3EE)),
     Palette("ocean", "Ocean", Color(0xFF0B6BCB), Color(0xFF8CC4FF), Color(0xFF2DD4BF)),
     Palette("emerald", "Emerald", Color(0xFF0F8F5F), Color(0xFF7BE0B0), Color(0xFFFACC15)),
@@ -31,7 +33,7 @@ val Palettes = listOf(
     Palette("mono", "Mono", Color(0xFF2B2F3A), Color(0xFFD7DAE3), Color(0xFF94A3B8)),
 )
 
-fun paletteOf(id: String): Palette = Palettes.firstOrNull { it.id == id } ?: Palettes[0]
+fun paletteOf(id: String): Palette = Palettes.firstOrNull { it.id == id } ?: Palettes.first { it.id == "aurora" }
 
 /** Warna semantik di luar skema Material (status). */
 object NxColors {

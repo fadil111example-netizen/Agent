@@ -10,7 +10,10 @@ import com.nexus.agent.data.ChatSession
 import com.nexus.agent.data.Provider
 import com.nexus.agent.net.OpenAiClient
 import com.nexus.agent.terminal.TerminalSessions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -72,24 +75,43 @@ object LinuxManager {
 
     // ------------------------------------------------------------------ tugas latar belakang
 
-    fun runTask(name: String, block: (Sink) -> Boolean) {
-        if (busy.value != null) return
-        busy.value = name
+    private var job: Job? = null
+
+    /** Mulai tugas latar belakang. false = masih ada tugas lain (tidak dijalankan). */
+    fun runTask(name: String, block: (Sink) -> Boolean): Boolean {
+        synchronized(this) {
+            if (busy.value != null) return false
+            busy.value = name
+        }
         progress.value = 0
         log.value = emptyList()
-        Graph.scope.launch(Dispatchers.IO) {
+        job = Graph.scope.launch(Dispatchers.IO) {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
             val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nexus:linux")
             runCatching { wl.acquire(3 * 60 * 60 * 1000L) }
             var ok = false
-            try { ok = block(sink) } catch (e: Throwable) { push("GAGAL: ${e.message}") }
-            runCatching { if (wl.isHeld) wl.release() }
-            push(if (ok) "✔ Selesai: $name" else "✖ Gagal: $name (lihat log di atas)")
-            if (ok) progress.value = 100
-            busy.value = null
-            bump()
+            var cancelled = false
+            try {
+                // runInterruptible: Batalkan meng-interrupt thread sehingga proses Linux ikut dimatikan.
+                ok = runInterruptible { block(sink) }
+            } catch (e: CancellationException) {
+                cancelled = true
+            } catch (e: Throwable) {
+                push("GAGAL: ${e.message}")
+            } finally {
+                runCatching { if (wl.isHeld) wl.release() }
+                push(if (cancelled) "■ Dibatalkan: $name" else if (ok) "✔ Selesai: $name" else "✖ Gagal: $name (lihat log di atas)")
+                if (ok) progress.value = 100
+                busy.value = null
+                bump()
+            }
             runCatching { onChanged?.invoke() }
         }
+        return true
+    }
+
+    fun cancel() {
+        job?.cancel()
     }
 
     private fun copyAssetDir(path: String, dest: File) {
@@ -121,10 +143,10 @@ object LinuxManager {
         }
     }
 
-    fun installBase() = runTask("Memasang Linux (Ubuntu proot)") { LinuxEnv.installBase(it) }
+    fun installBase(): Boolean = runTask("Memasang Linux (Ubuntu proot)") { LinuxEnv.installBase(it) }
 
     /** Paket apt bebas (hanya setelah pengguna menyetujui). Nama sudah divalidasi pemanggil. */
-    fun installApt(names: List<String>) = runTask("apt install ${names.joinToString(" ")}") { s ->
+    fun installApt(names: List<String>): Boolean = runTask("apt install ${names.joinToString(" ")}") { s ->
         if (!LinuxEnv.isInstalled()) { s.line("Pasang Linux dulu."); return@runTask false }
         var pct = 10
         s.pct(pct); s.line("▶ Memasang: ${names.joinToString(" ")}")
@@ -139,7 +161,7 @@ object LinuxManager {
     }
 
     /** Daftarkan provider aplikasi sebagai AI backend Craft Anything. Kunci dikirim lewat stdin, tidak lewat argumen/log. */
-    fun connectCraftAi(provider: Provider) = runTask("Menghubungkan AI ke Craft Anything") { s ->
+    fun connectCraftAi(provider: Provider): Boolean = runTask("Menghubungkan AI ke Craft Anything") { s ->
         if (state("craft") == PkgState.NOT_INSTALLED) { s.line("Pasang Craft Anything dulu."); return@runTask false }
         fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
         val keyFile = File(LinuxEnv.root, "root/.nexus-ai-key")
@@ -223,7 +245,7 @@ object LinuxManager {
         Graph.scope.launch(Dispatchers.IO) { runCatching { onChanged?.invoke() } }
     }
 
-    fun clean() = runTask("Merapikan penyimpanan Linux") { s ->
+    fun clean(): Boolean = runTask("Merapikan penyimpanan Linux") { s ->
         if (!LinuxEnv.isInstalled()) { s.line("Linux belum terpasang."); return@runTask false }
         val before = LinuxEnv.sizeMb()
         s.line("Ukuran sebelum: $before MB")
@@ -236,7 +258,7 @@ object LinuxManager {
         true
     }
 
-    fun removeAll() = runTask("Menghapus Linux lokal") { s ->
+    fun removeAll(): Boolean = runTask("Menghapus Linux lokal") { s ->
         stopBridge()
         Handler(Looper.getMainLooper()).post { TerminalSessions.closeAll() }
         s.line("▶ Menghapus seluruh Linux dan semua alat di dalamnya")

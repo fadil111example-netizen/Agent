@@ -1,6 +1,12 @@
 package com.nexus.agent
 
 import android.Manifest
+import android.content.Intent
+import android.widget.Toast
+import com.nexus.agent.studio.ApkLab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -33,9 +39,32 @@ class MainActivity : ComponentActivity() {
                 arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
             )
         }
+        if (savedInstanceState == null) openApkFrom(intent)
         setContent {
             val vm: AppViewModel = viewModel()
             NexusRoot(vm)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openApkFrom(intent)
+    }
+
+    /** "Buka dengan…" dari file manager: salin APK ke APK Lab lalu tampilkan. */
+    private fun openApkFrom(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        // Hanya content://; file:// bisa dipakai aplikasi lain untuk menunjuk berkas privat kita.
+        if (uri.scheme != "content") return
+        Graph.scope.launch(Dispatchers.IO) {
+            ApkLab.importApk(uri)
+                .onSuccess { ApkLab.pending.value = it.absolutePath }
+                .onFailure { e ->
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(applicationContext, "Gagal membuka APK: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
         }
     }
 

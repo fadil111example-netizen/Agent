@@ -1,0 +1,2 @@
+body { font-family: system-ui; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #0f1119; color: #eee; text-align: center; }
+button { font-size: 1rem; padding: 12px 20px; border-radius: 12px; border: 0; background: #b8a4ff; }

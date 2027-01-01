@@ -73,7 +73,8 @@ object Graph {
                 // Terminal terbuka atau pemasangan alat sedang berjalan: aplikasi harus tetap hidup.
                 combine(TerminalSessions.count, LinuxManager.busy) { n, task -> n > 0 || task != null },
             ) { running, tools, flags, background ->
-                (running.isNotEmpty() && (flags.first || (flags.second && tools > 0))) || (flags.first && background)
+                // Pemasangan toolchain / build / terminal selalu dijaga hidup, apa pun pengaturannya.
+                (running.isNotEmpty() && (flags.first || (flags.second && tools > 0))) || background
             }
                 .distinctUntilChanged()
                 .transformLatest { on ->

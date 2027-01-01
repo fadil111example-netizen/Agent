@@ -1,5 +1,29 @@
 package com.nexus.agent.ui
 
+import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.nexus.agent.studio.ApkLab
+import com.nexus.agent.ui.studio.ApkDetailScreen
+import com.nexus.agent.ui.studio.ApkListScreen
+import com.nexus.agent.ui.studio.StudioScreen
+import com.nexus.agent.ui.studio.ToolchainScreen
+import com.nexus.agent.ui.studio.WorkspaceScreen
+import java.io.File
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -66,6 +90,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -79,10 +104,10 @@ import com.nexus.agent.voice.SpeakState
 private data class TabItem(val label: String, val icon: ImageVector)
 
 private val Tabs = listOf(
-    TabItem("Sesi", Icons.Rounded.ChatBubble),
-    TabItem("Provider", Icons.Rounded.Cloud),
-    TabItem("MCP", Icons.Rounded.Hub),
-    TabItem("Skill", Icons.Rounded.AutoAwesome),
+    TabItem("Agen", Icons.Rounded.ChatBubble),
+    TabItem("Studio", Icons.Rounded.Code),
+    TabItem("APK", Icons.Rounded.Android),
+    TabItem("Hub", Icons.Rounded.Hub),
     TabItem("Atur", Icons.Rounded.Settings),
 )
 
@@ -120,11 +145,20 @@ private fun AppContent(vm: AppViewModel) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.events.collect { snackbar.showSnackbar(it) } }
 
+    // APK yang dibuka lewat "Buka dengan…" langsung ditampilkan.
+    val pendingApk by ApkLab.pending.collectAsState()
+    LaunchedEffect(pendingApk) {
+        val p = pendingApk ?: return@LaunchedEffect
+        ApkLab.pending.value = null
+        nav.navigate("apk/${Uri.encode(p)}") { launchSingleTop = true }
+    }
+
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .auroraBackground(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary),
     ) {
         NavHost(
             navController = nav,
@@ -135,7 +169,36 @@ private fun AppContent(vm: AppViewModel) {
             popExitTransition = { slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(180)) },
         ) {
             composable("main") {
-                MainTabs(vm, onOpenChat = { nav.navigate("chat/$it") })
+                MainTabs(
+                    vm,
+                    onOpenChat = { nav.navigate("chat/$it") },
+                    onOpenWorkspace = { nav.navigate("workspace/${Uri.encode(it.absolutePath)}") },
+                    onOpenApk = { nav.navigate("apk/${Uri.encode(it.absolutePath)}") },
+                    onToolchain = { nav.navigate("toolchain") },
+                )
+            }
+            composable("toolchain") {
+                ToolchainScreen(onBack = { nav.popBackStack() }, onMessage = vm::toast)
+            }
+            composable("workspace/{path}", arguments = listOf(navArgument("path") { type = NavType.StringType })) { entry ->
+                WorkspaceScreen(
+                    rootPath = entry.arguments?.getString("path").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onMessage = vm::toast,
+                    onAskAi = { project, prompt ->
+                        val id = vm.askAboutProject(project, prompt)
+                        nav.navigate("chat/$id")
+                    },
+                )
+            }
+            composable("apk/{path}", arguments = listOf(navArgument("path") { type = NavType.StringType })) { entry ->
+                ApkDetailScreen(
+                    path = entry.arguments?.getString("path").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onWorkspace = { nav.navigate("workspace/${Uri.encode(it.absolutePath)}") },
+                    onToolchain = { nav.navigate("toolchain") },
+                    onMessage = vm::toast,
+                )
             }
             composable(
                 "chat/{id}",
@@ -166,8 +229,17 @@ private fun AppContent(vm: AppViewModel) {
 }
 
 @Composable
-private fun MainTabs(vm: AppViewModel, onOpenChat: (String) -> Unit) {
+private fun MainTabs(
+    vm: AppViewModel,
+    onOpenChat: (String) -> Unit,
+    onOpenWorkspace: (File) -> Unit,
+    onOpenApk: (File) -> Unit,
+    onToolchain: () -> Unit,
+) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var hub by rememberSaveable { mutableStateOf("provider") }
+    val studioState = rememberLazyListState()
+    val apkState = rememberLazyListState()
     // Posisi scroll tiap tab dipertahankan saat berpindah tab (tidak lompat ke atas).
     val sessionsState = rememberLazyListState()
     val providersState = rememberLazyListState()
@@ -186,12 +258,34 @@ private fun MainTabs(vm: AppViewModel, onOpenChat: (String) -> Unit) {
     val speakText by speaker.text.collectAsState()
 
     Box(Modifier.fillMaxSize()) {
-        Crossfade(targetState = tab, animationSpec = tween(150), label = "tabs") { t ->
+        Crossfade(targetState = tab, animationSpec = tween(220), label = "tabs") { t ->
             when (t) {
-                0 -> SessionsScreen(vm, pad, onOpenChat, sessionsState, onNavigateTab = { tab = it })
-                1 -> ProvidersScreen(vm, pad, providersState)
-                2 -> McpScreen(vm, pad, mcpState)
-                3 -> SkillsScreen(vm, pad, skillsState)
+                0 -> SessionsScreen(vm, pad, onOpenChat, sessionsState, onNavigateTab = { old ->
+                    // Indeks lama dari layar Sesi: 1 Provider, 2 MCP, 3 Skill, 4 Atur.
+                    when (old) {
+                        1 -> { hub = "provider"; tab = 3 }
+                        2 -> { hub = "mcp"; tab = 3 }
+                        3 -> { hub = "skill"; tab = 3 }
+                        else -> tab = 4
+                    }
+                })
+                1 -> StudioScreen(pad, studioState, onOpenWorkspace, onToolchain, vm::toast)
+                2 -> ApkListScreen(pad, apkState, onOpenApk, vm::toast)
+                3 -> Box(Modifier.fillMaxSize()) {
+                    val hubPad = PaddingValues(top = top + 52.dp, bottom = bottomSpace)
+                    when (hub) {
+                        "mcp" -> McpScreen(vm, hubPad, mcpState)
+                        "skill" -> SkillsScreen(vm, hubPad, skillsState)
+                        else -> ProvidersScreen(vm, hubPad, providersState)
+                    }
+                    SegmentedChoice(
+                        listOf("provider" to "Provider", "mcp" to "MCP", "skill" to "Skill"),
+                        hub,
+                        Modifier
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(top = top + 6.dp, start = 14.dp, end = 14.dp, bottom = 4.dp),
+                    ) { hub = it }
+                }
                 else -> SettingsScreen(vm, pad, settingsState)
             }
         }
@@ -214,58 +308,65 @@ private fun MainTabs(vm: AppViewModel, onOpenChat: (String) -> Unit) {
                     modifier = Modifier.padding(horizontal = 14.dp),
                 )
             }
-            FloatingNavBar(tab) { tab = it }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { FloatingNavBar(tab) { tab = it } }
             Box(Modifier.height(navInset + NavMargin))
         }
     }
 }
 
-/** Navigasi bawah mengambang: kapsul ramping dengan indikator pil pada tab aktif. */
+/** Navigasi bawah mengambang: kapsul kaca dengan pil gradasi yang meluncur ke tab aktif. */
 @Composable
 private fun FloatingNavBar(selected: Int, onSelect: (Int) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = cs.surfaceContainerHigh,
-        border = BorderStroke(1.dp, cs.outlineVariant),
-        shadowElevation = 10.dp,
+        shape = RoundedCornerShape(30.dp),
+        color = cs.surfaceContainerHigh.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(cs.primary.copy(0.45f), cs.outlineVariant, cs.secondary.copy(0.45f)))),
+        shadowElevation = 16.dp,
         modifier = Modifier
             .padding(horizontal = 14.dp)
+            .widthIn(max = 520.dp)
             .fillMaxWidth()
             .height(NavHeight),
     ) {
-        Row(
-            Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Tabs.forEachIndexed { i, t ->
-                val on = i == selected
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (on) cs.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onSelect(i) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        t.icon,
-                        t.label,
-                        tint = if (on) cs.primary else cs.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Text(
-                        t.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                        color = if (on) cs.primary else cs.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+        BoxWithConstraints(Modifier.padding(6.dp)) {
+            val item = maxWidth / Tabs.size
+            val x by animateDpAsState(item * selected, spring(dampingRatio = 0.72f, stiffness = 420f), label = "nav")
+            Box(
+                Modifier
+                    .offset { IntOffset(x.roundToPx(), 0) }
+                    .width(item)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(brandBrush()),
+            )
+            Row(Modifier.fillMaxSize()) {
+                Tabs.forEachIndexed { i, t ->
+                    val tint by animateColorAsState(if (i == selected) cs.onPrimary else cs.onSurfaceVariant, label = "tint")
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (i != selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(i)
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(t.icon, t.label, tint = tint, modifier = Modifier.size(22.dp))
+                        Text(
+                            t.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -359,4 +460,13 @@ private fun ApprovalSheet(vm: AppViewModel) {
             color = cs.outline,
         )
     }
+}
+
+/** Dua pendar lembut di sudut layar; murah digambar karena hanya gradasi radial. */
+private fun Modifier.auroraBackground(a: Color, b: Color): Modifier = drawBehind {
+    val r = size.width * 0.95f
+    if (r <= 0f) return@drawBehind
+    drawCircle(Brush.radialGradient(listOf(a.copy(alpha = 0.13f), Color.Transparent), Offset(0f, 0f), r), r, Offset(0f, 0f))
+    val c = Offset(size.width, size.height * 0.72f)
+    drawCircle(Brush.radialGradient(listOf(b.copy(alpha = 0.09f), Color.Transparent), c, r), r, c)
 }
