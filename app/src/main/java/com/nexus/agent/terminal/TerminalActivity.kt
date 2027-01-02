@@ -60,7 +60,26 @@ class TerminalActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         textSize = (13 * resources.displayMetrics.density).toInt()
         TerminalSessions.onEmpty = closeScreen
+        if (savedInstanceState == null) openRequested(intent)
         setContent { MaterialTheme(colorScheme = darkColorScheme()) { Screen() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openRequested(intent)
+    }
+
+    /** Permintaan dari Studio: sesi baru di folder proyek, opsional langsung menjalankan perintah. */
+    private fun openRequested(intent: Intent?) {
+        val cwd = intent?.getStringExtra(EXTRA_CWD) ?: return
+        if (!LinuxEnv.isInstalled()) return
+        val path = LinuxEnv.canonical(cwd)
+        TerminalSessions.create((storageBinds() + LinuxEnv.bindsFor(path)).distinct(), path, intent.getStringExtra(EXTRA_RUN))
+    }
+
+    companion object {
+        const val EXTRA_CWD = "nx.cwd"
+        const val EXTRA_RUN = "nx.run"
     }
 
     override fun onStart() {

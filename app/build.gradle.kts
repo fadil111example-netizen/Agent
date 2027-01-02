@@ -116,6 +116,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
+    // Editor kode (LGPL-2.1). Versi 0.23.5 dibangun dengan Kotlin 1.9.23, cocok dengan Kotlin 2.0.20 proyek.
+    implementation("io.github.Rosemoe.sora-editor:editor:0.23.5")
+
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

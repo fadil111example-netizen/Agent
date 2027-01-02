@@ -12,8 +12,6 @@ import com.nexus.agent.linux.Sink
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
-data class Problem(val file: String, val line: Int, val message: String, val warning: Boolean = false)
-
 data class BuildResult(
     val project: String,
     val action: String,
@@ -31,8 +29,13 @@ object Builder {
     /** Salin skrip nx-*.sh dari aset ke rootfs; kembalikan folder versi Linux-nya. */
     fun installScripts(): String {
         val dir = File(LinuxEnv.root, "opt/nexus-src").apply { mkdirs() }
-        listOf("nx-toolchain.sh", "nx-build.sh", "nx-apk.sh", "apt-repair.sh").forEach { name ->
-            Graph.app.assets.open("linux/$name").use { input -> File(dir, name).outputStream().use { input.copyTo(it) } }
+        synchronized(this) {
+            listOf("nx-toolchain.sh", "nx-build.sh", "nx-apk.sh", "apt-repair.sh").forEach { name ->
+                val bytes = Graph.app.assets.open("linux/$name").use { it.readBytes() }
+                val target = File(dir, name)
+                // Jangan menimpa skrip yang mungkin sedang dijalankan bila isinya sama.
+                if (!target.isFile || !target.readBytes().contentEquals(bytes)) target.writeBytes(bytes)
+            }
         }
         return "/opt/nexus-src"
     }
@@ -45,56 +48,59 @@ object Builder {
     fun installToolchain(ids: List<String>): Boolean {
         val wanted = ids.distinct()
         if (wanted.isEmpty()) return false
-        return LinuxManager.runTask("Memasang toolchain: ${wanted.joinToString()}") { sink ->
-            if (!LinuxEnv.isInstalled() && !LinuxEnv.installBase(sink)) return@runTask false
-            val dir = installScripts()
-            sink.line("▶ Menyiapkan apt")
-            LinuxEnv.exec("bash $dir/apt-repair.sh") { sink.line(it.take(300)) }
-            wanted.forEachIndexed { index, id ->
-                val from = index * 100 / wanted.size
-                val span = 100 / wanted.size
-                sink.line("▶ Komponen ${index + 1}/${wanted.size}: $id")
-                val rc = LinuxEnv.exec("bash $dir/nx-toolchain.sh ${quote(id)}") { raw ->
-                    val m = progress.matchEntire(raw.trim())
-                    if (m != null) {
-                        sink.pct(from + m.groupValues[1].toInt() * span / 100)
-                        sink.line("▶ " + m.groupValues[2])
-                    } else {
-                        sink.line(raw.take(300))
-                    }
-                }
-                if (rc != 0) {
-                    sink.line("GAGAL: komponen $id berhenti (kode $rc). Periksa internet & ruang penyimpanan, lalu ulangi.")
-                    return@runTask false
+        return LinuxManager.runTask("Memasang toolchain: ${wanted.joinToString()}") { installBlock(wanted, it) }
+    }
+
+    /** Versi antrean untuk UI: menunggu giliran, tidak ditolak. */
+    fun queueToolchain(ids: List<String>) {
+        val wanted = ids.distinct()
+        if (wanted.isEmpty()) return
+        TaskQueue.enqueue("Memasang toolchain: ${wanted.joinToString()}") { installBlock(wanted, it) }
+    }
+
+    private fun installBlock(wanted: List<String>, sink: Sink): Boolean {
+        val free = Graph.app.filesDir.usableSpace / (1024 * 1024)
+        val need = wanted.filterNot { Toolchain.installed(it) }.sumOf { Toolchain.sizeMb(it) } + if (LinuxEnv.isInstalled()) 0 else 600
+        if (need > 0 && free < need + 300) {
+            sink.line("GAGAL: ruang kosong ${free} MB, dibutuhkan sekitar ${need + 300} MB. Kosongkan penyimpanan lalu ulangi.")
+            return false
+        }
+        if (!LinuxEnv.isInstalled() && !LinuxEnv.installBase(sink)) return false
+        val dir = installScripts()
+        sink.line("▶ Menyiapkan apt")
+        LinuxEnv.exec("bash $dir/apt-repair.sh") { sink.line(it.take(300)) }
+        wanted.forEachIndexed { index, id ->
+            val from = index * 100 / wanted.size
+            val span = 100 / wanted.size
+            sink.line("▶ Komponen ${index + 1}/${wanted.size}: $id")
+            val rc = LinuxEnv.exec("bash $dir/nx-toolchain.sh ${quote(id)}") { raw ->
+                val m = progress.matchEntire(raw.trim())
+                if (m != null) {
+                    sink.pct(from + m.groupValues[1].toInt() * span / 100)
+                    sink.line("▶ " + m.groupValues[2])
+                } else {
+                    sink.line(raw.take(300))
                 }
             }
-            true
+            if (rc != 0) {
+                sink.line("GAGAL: komponen $id berhenti (kode $rc). Periksa internet & ruang penyimpanan, lalu ulangi (unduhan dilanjutkan).")
+                return false
+            }
         }
+        return true
     }
 
     // ------------------------------------------------------------------ build
 
-    private val kotlinError = Regex("^([ew]): (?:file://)?(/[^:]+):(\\d+)(?::\\d+)?:? (.*)")
-    private val javacError = Regex("^(/[^:]+\\.(?:java|kt|xml|cpp|c|h|hpp|kts|gradle)):(\\d+)(?::\\d+)?: ?(error|warning|fatal error)?:? ?(.*)")
-    private val aaptError = Regex("^ERROR:\\s*(/[^:]+):(\\d+)(?::\\d+)?:? (.*)")
+    fun parseProblems(lines: List<String>, projectDir: String? = null): List<Problem> = ProblemParser.parse(lines, projectDir)
 
-    fun parseProblems(lines: List<String>): List<Problem> {
-        val out = LinkedHashSet<Problem>()
-        for (raw in lines) {
-            val l = raw.trim()
-            kotlinError.find(l)?.let {
-                val (kind, file, line, msg) = it.destructured
-                out += Problem(file.replace("%20", " "), line.toInt(), msg, kind == "w")
-            } ?: aaptError.find(l)?.let {
-                val (file, line, msg) = it.destructured
-                out += Problem(file, line.toInt(), msg)
-            } ?: javacError.find(l)?.let {
-                val (file, line, kind, msg) = it.destructured
-                out += Problem(file, line.toInt(), msg, kind == "warning")
-            }
-        }
-        return out.sortedBy { it.warning }.take(100)
-    }
+    /** Satu build pada satu waktu, baik dari UI maupun dari tool agen. */
+    private val buildLock = java.util.concurrent.locks.ReentrantLock()
+
+    private val taskName = Regex("[A-Za-z0-9_:\\-]{1,120}")
+
+    fun validAction(action: String): Boolean = action in setOf("debug", "release", "run", "clean") ||
+        (action.startsWith("task:") && taskName.matches(action.removePrefix("task:")) && !action.removePrefix("task:").startsWith("-"))
 
     fun canRun(): Boolean = LinuxEnv.isInstalled()
 
@@ -103,48 +109,65 @@ object Builder {
      * Dipakai oleh UI (lewat [start]) dan oleh tool agen.
      */
     fun run(project: File, action: String, jdk: Int, timeoutSec: Long, onLine: (String) -> Unit): BuildResult {
-        val startedAt = System.currentTimeMillis()
-        val lines = ArrayDeque<String>()
-        val apks = mutableListOf<String>()
-        val path = LinuxEnv.canonical(project.absolutePath)
-        val dir = installScripts()
-        val rc = LinuxEnv.exec(
-            "bash $dir/nx-build.sh ${quote(path)} ${quote(action)} $jdk",
-            cwd = path,
-            binds = LinuxEnv.bindsFor(path),
-            timeoutSec = timeoutSec,
-        ) { raw ->
-            val line = raw.take(1000)
-            if (line.startsWith("##APK ")) apks += line.removePrefix("##APK ").trim()
-            synchronized(lines) {
-                lines.addLast(line)
-                if (lines.size > 1500) lines.removeFirst()
+        require(validAction(action)) { "Aksi/tugas build tidak sah: $action" }
+        buildLock.lockInterruptibly()
+        try {
+            val startedAt = System.currentTimeMillis()
+            val lines = ArrayDeque<String>()
+            val apks = mutableListOf<String>()
+            val path = LinuxEnv.canonical(project.absolutePath)
+            val dir = installScripts()
+            val rc = LinuxEnv.exec(
+                "bash $dir/nx-build.sh ${quote(path)} ${quote(action)} $jdk",
+                cwd = path,
+                binds = LinuxEnv.bindsFor(path),
+                timeoutSec = timeoutSec,
+            ) { raw ->
+                val line = raw.take(1000)
+                if (line.startsWith("##APK ")) apks += line.removePrefix("##APK ").trim()
+                synchronized(lines) {
+                    lines.addLast(line)
+                    if (lines.size > 1500) lines.removeFirst()
+                }
+                onLine(line)
             }
-            onLine(line)
+            val all = synchronized(lines) { lines.toList() }
+            val result = BuildResult(
+                project = project.absolutePath,
+                action = action,
+                success = rc == 0,
+                apks = apks,
+                problems = parseProblems(all, path),
+                tail = all.takeLast(120).joinToString("\n").takeLast(9000),
+                seconds = (System.currentTimeMillis() - startedAt) / 1000,
+            )
+            last.value = result
+            StudioStore.addHistory(
+                BuildRecord(result.project, action, result.success, result.seconds, result.problems.count { !it.warning }, startedAt),
+            )
+            return result
+        } finally {
+            buildLock.unlock()
         }
-        val all = synchronized(lines) { lines.toList() }
-        val result = BuildResult(
-            project = project.absolutePath,
-            action = action,
-            success = rc == 0,
-            apks = apks,
-            problems = parseProblems(all),
-            tail = all.takeLast(120).joinToString("\n").takeLast(9000),
-            seconds = (System.currentTimeMillis() - startedAt) / 1000,
-        )
-        last.value = result
-        return result
     }
 
-    fun start(project: File, action: String, jdk: Int): Boolean {
-        if (LinuxManager.busy.value != null) return false
+    /** Masukkan build ke antrean; [onDone] dipanggil dengan hasilnya (null bila dibatalkan). */
+    fun start(project: File, action: String, jdk: Int, onDone: ((BuildResult?) -> Unit)? = null) {
+        var result: BuildResult? = null
         last.value = null
-        return LinuxManager.runTask("Build ${project.name} ($action)") { sink: Sink ->
+        TaskQueue.enqueue(
+            "Build ${project.name} ($action)",
+            onDone = {
+                result?.let { BuildNotifier.show(project.name, it) }
+                onDone?.invoke(result)
+            },
+        ) { sink: Sink ->
             if (!LinuxEnv.isInstalled()) {
                 sink.line("GAGAL: Linux belum terpasang. Buka Studio → Toolchain.")
-                return@runTask false
+                return@enqueue false
             }
             val r = run(project, action, jdk, 0) { sink.line(it) }
+            result = r
             sink.line("Durasi: ${r.seconds} detik")
             r.success
         }

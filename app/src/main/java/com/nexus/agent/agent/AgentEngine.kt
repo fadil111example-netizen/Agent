@@ -73,6 +73,9 @@ class AgentEngine(
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /** Sesi yang dipakai Studio: perintah berisiko selalu minta persetujuan, apa pun pengaturan auto-izin. */
+    val strictSessions: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     fun isRunning(sessionId: String) = jobs.containsKey(sessionId)
 
     fun session(id: String): ChatSession? = store.state.value.sessions.firstOrNull { it.id == id }
@@ -484,7 +487,10 @@ class AgentEngine(
         val data = store.state.value
         val session = data.sessions.firstOrNull { it.id == sessionId }
 
-        when (Permissions.decide(tool, data, session)) {
+        var decision = Permissions.decide(tool, data, session)
+        if (decision == Decision.ALLOW && sessionId in strictSessions && Permissions.isRisky(tool, call.arguments)) decision = Decision.ASK
+
+        when (decision) {
             Decision.DENY -> {
                 val why = if (session?.mode == MODE_PLAN && tool.key in WRITE_TOOL_KEYS)
                     "Mode Plan hanya boleh membaca. Minta pengguna mengubah sesi ke mode Build."

@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
@@ -49,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +57,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.nexus.agent.linux.LinuxEnv
 import com.nexus.agent.linux.LinuxManager
 import com.nexus.agent.studio.Builder
-import com.nexus.agent.studio.ProjectTemplate
 import com.nexus.agent.studio.Studio
 import com.nexus.agent.studio.StudioProject
 import com.nexus.agent.studio.Toolchain
@@ -68,7 +65,6 @@ import com.nexus.agent.ui.FolderPickerDialog
 import com.nexus.agent.ui.IconBadge
 import com.nexus.agent.ui.NxCard
 import com.nexus.agent.ui.NxColors
-import com.nexus.agent.ui.NxSheet
 import com.nexus.agent.ui.NxTextField
 import com.nexus.agent.ui.ScreenHeader
 import com.nexus.agent.ui.SectionTitle
@@ -80,6 +76,23 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.nexus.agent.studio.FileOps
+import com.nexus.agent.studio.Git
+import com.nexus.agent.studio.StudioStore
+import com.nexus.agent.studio.TaskQueue
+import com.nexus.agent.studio.TaskStatus
+import com.nexus.agent.studio.core.GitParse
 
 private fun requestAllFiles(ctx: android.content.Context) {
     if (Build.VERSION.SDK_INT < 30) return
@@ -104,6 +117,39 @@ fun StudioScreen(
     val projects by produceState<List<StudioProject>?>(null, version, busy) { value = withContext(Dispatchers.IO) { Studio.list() } }
     val ready by produceState(false, version, busy) { value = withContext(Dispatchers.IO) { Toolchain.essentials.all { Toolchain.installed(it) } } }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { version++ }
+
+    val data by StudioStore.state.collectAsState()
+    val tasks by TaskQueue.tasks.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("Semua") }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<StudioProject?>(null) }
+    var exporting by remember { mutableStateOf<File?>(null) }
+    var settings by remember { mutableStateOf(false) }
+    var guide by remember { mutableStateOf(false) }
+    val sizes by produceState(emptyMap<String, Long>(), projects) {
+        val found = mutableMapOf<String, Long>()
+        projects.orEmpty().forEach { p ->
+            found[p.dir.path] = withContext(Dispatchers.IO) { FileOps.size(p.dir).first }
+            value = found.toMap()
+        }
+    }
+    val branches by produceState(emptyMap<String, String>(), projects) {
+        value = withContext(Dispatchers.IO) { projects.orEmpty().mapNotNull { p -> Git.branchOf(p.dir)?.let { p.dir.path to it } }.toMap() }
+    }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val dir = exporting
+        if (uri != null && dir != null) scope.launch {
+            withContext(Dispatchers.IO) { Studio.exportZip(dir, uri) }
+                .onSuccess { onMessage("$it berkas diekspor") }
+                .onFailure { onMessage("Ekspor gagal: ${it.message}") }
+        }
+    }
+    fun projectOp(block: () -> Result<File>) {
+        scope.launch {
+            withContext(Dispatchers.IO) { block() }.onSuccess { version++ }.onFailure { onMessage(it.message ?: "Gagal") }
+        }
+    }
 
     var creating by remember { mutableStateOf(false) }
     var cloning by remember { mutableStateOf(false) }
@@ -147,7 +193,7 @@ fun StudioScreen(
                         if (!ready && busy == null) {
                             TextButton(onClick = {
                                 if (!LinuxEnv.prootReady()) onMessage("proot tidak ada di APK ini. Build ulang APK dengan internet aktif.")
-                                else { Builder.installToolchain(Toolchain.essentials); onToolchain() }
+                                else { Builder.queueToolchain(Toolchain.essentials); onToolchain() }
                             }) { Text("Pasang sekarang", color = cs.onPrimary, fontWeight = FontWeight.Bold) }
                         }
                         TextButton(onClick = onToolchain) { Text(if (busy != null) "Lihat progres" else "Kelola komponen", color = cs.onPrimary) }
@@ -175,52 +221,148 @@ fun StudioScreen(
                 }
             }
         }
-        item { SectionTitle("Proyek", Icons.Rounded.Build) }
-        val list = projects
-        if (list != null && list.isEmpty()) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle("Proyek", Icons.Rounded.Build, Modifier.weight(1f))
+                TextButton(onClick = { guide = true }) { Text("Panduan") }
+                IconButton(onClick = { settings = true }) { Icon(Icons.Rounded.Settings, "Pengaturan Studio") }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                NxTextField(query, { query = it }, "Cari proyek")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("recent" to "Terakhir dibuka", "name" to "Nama", "modified" to "Diubah", "size" to "Ukuran").forEach { (id, label) ->
+                        FilterChip(data.sort == id, { StudioStore.update { it.copy(sort = id) } }, { Text(label) })
+                    }
+                }
+                val kinds = listOf("Semua") + projects.orEmpty().map { it.kind }.distinct()
+                if (kinds.size > 2) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        kinds.forEach { k -> FilterChip(filter == k, { filter = k }, { Text(k) }) }
+                    }
+                }
+                if (projects != null && sizes.size == projects?.size && sizes.isNotEmpty()) {
+                    Text(
+                        "Pemakaian: ${FileOps.humanSize(sizes.values.sum())} · kosong ${FileOps.humanSize(Studio.root().usableSpace)}",
+                        style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                    )
+                }
+                tasks.lastOrNull { it.status == TaskStatus.RUNNING }?.let { t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("⏳ ${t.name}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        TextButton(onClick = onToolchain) { Text("Lihat") }
+                        TextButton(onClick = { TaskQueue.cancel(t.id) }) { Text("Batal") }
+                    }
+                }
+            }
+        }
+        val all = projects
+        if (all == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        val list = all?.filter { (query.isBlank() || it.name.contains(query.trim(), true)) && (filter == "Semua" || it.kind == filter) }
+            ?.sortedWith(
+                compareByDescending<StudioProject> { it.dir.path in data.pinned }.then(
+                    when (data.sort) {
+                        "name" -> compareBy { it.name.lowercase() }
+                        "modified" -> compareByDescending { it.modified }
+                        "size" -> compareByDescending { sizes[it.dir.path] ?: 0L }
+                        else -> compareByDescending { data.recent[it.dir.path] ?: 0L }
+                    },
+                ),
+            )
+        if (all != null && all.isEmpty()) {
             item { EmptyState(Icons.Rounded.Code, "Belum ada proyek", "Buat dari template, impor ZIP, atau clone dari Git.") }
+        } else if (list != null && list.isEmpty()) {
+            item { EmptyState(Icons.Rounded.Code, "Tidak ada yang cocok", "Ubah kata pencarian atau filter.") }
         }
         items(list.orEmpty(), key = { it.dir.path }) { p ->
-            NxCard(onClick = { onOpen(p.dir) }) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Rounded.Code)
+            NxCard(onClick = { StudioStore.touchRecent(p.dir.path); onOpen(p.dir) }) {
+                Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(if (p.dir.path in data.pinned) Icons.Rounded.PushPin else Icons.Rounded.Code)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val opened = data.recent[p.dir.path]
                         Text(
-                            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(p.modified)),
+                            (if (opened != null) "Dibuka " else "Diubah ") +
+                                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(opened ?: p.modified)) +
+                                (sizes[p.dir.path]?.let { " · " + FileOps.humanSize(it) } ?: ""),
                             style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
                         )
+                        branches[p.dir.path]?.let { Text("⎇ $it", style = MaterialTheme.typography.labelSmall, color = cs.primary) }
                     }
                     Tag(p.kind)
-                    IconButton(onClick = { deleting = p }) { Icon(Icons.Rounded.DeleteOutline, "Hapus", tint = cs.onSurfaceVariant) }
+                    Box {
+                        IconButton(onClick = { menuFor = p.dir.path }) { Icon(Icons.Rounded.MoreVert, "Menu proyek ${p.name}") }
+                        DropdownMenu(menuFor == p.dir.path, { menuFor = null }) {
+                            @Composable
+                            fun item(label: String, action: () -> Unit) =
+                                DropdownMenuItem(text = { Text(label) }, onClick = { menuFor = null; action() })
+                            item(if (p.dir.path in data.pinned) "Lepas pin" else "Pin") { StudioStore.togglePin(p.dir.path) }
+                            item("Ganti nama") { renaming = p }
+                            item("Duplikat") { onMessage("Menduplikat…"); projectOp { Studio.duplicate(p.dir) } }
+                            item("Ekspor ZIP") { exporting = p.dir; exporter.launch("${p.name}.zip") }
+                            item("Hapus") { deleting = p }
+                        }
+                    }
                 }
             }
         }
     }
 
     if (creating) {
-        NewProjectSheet(onDismiss = { creating = false }) { t, name, pkg ->
-            Studio.create(t, name, pkg)
-                .onSuccess { creating = false; version++; onOpen(it) }
-                .onFailure { onMessage(it.message ?: "Gagal membuat proyek") }
+        NewProjectSheet(onDismiss = { creating = false }) { t, name, pkg, min, target ->
+            scope.launch {
+                withContext(Dispatchers.IO) { Studio.create(t, name, pkg, min, target) }
+                    .onSuccess { creating = false; version++; onOpen(it) }
+                    .onFailure { onMessage(it.message ?: "Gagal membuat proyek") }
+            }
         }
     }
     if (cloning) {
         var url by remember { mutableStateOf("") }
+        var branch by remember { mutableStateOf("") }
+        var shallow by remember { mutableStateOf(true) }
+        val name = Studio.safeName(url.trim().trimEnd('/').substringAfterLast('/').removeSuffix(".git")).ifBlank { "repo" }
+        val valid = url.startsWith("https://") && '@' !in url && (branch.isBlank() || GitParse.validBranch(branch.trim()))
         AlertDialog(
             onDismissRequest = { cloning = false },
             title = { Text("Clone repository Git") },
-            text = { NxTextField(url, { url = it }, "URL https", placeholder = "https://github.com/user/repo.git") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NxTextField(url, { url = it }, "URL https", placeholder = "https://github.com/user/repo.git")
+                    NxTextField(branch, { branch = it }, "Branch (kosong = bawaan)")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(shallow, { shallow = it })
+                        Text("Dangkal (50 commit terakhir, lebih cepat)")
+                    }
+                    Text(
+                        "Repo privat memakai token di Pengaturan Studio (jangan taruh token di URL).",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            },
             confirmButton = {
-                TextButton(enabled = url.startsWith("https://"), onClick = {
+                TextButton(enabled = valid, onClick = {
                     cloning = false
-                    if (cloneRepo(url.trim(), onMessage)) onToolchain()
+                    val target = File(Studio.root(), name)
+                    if (target.exists()) onMessage("Folder $name sudah ada")
+                    else {
+                        Git.clone(url.trim(), branch.trim(), shallow, target) { dir ->
+                            onMessage(if (dir != null) "Clone ${dir.name} selesai" else "Clone gagal, lihat log")
+                        }
+                        onToolchain()
+                    }
                 }) { Text("Clone") }
             },
             dismissButton = { TextButton(onClick = { cloning = false }) { Text("Batal") } },
         )
     }
+    renaming?.let { p ->
+        InputDialog("Ganti nama proyek", "Nama baru", p.name, onDismiss = { renaming = null }) { n -> projectOp { Studio.rename(p.dir, n) } }
+    }
+    if (settings) StudioSettingsSheet(onDismiss = { settings = false }) { guide = true }
+    if (guide) GuideDialog { guide = false }
     if (picking) {
         FolderPickerDialog(
             initial = Studio.root().path,
@@ -231,29 +373,11 @@ fun StudioScreen(
     }
     deleting?.let { p ->
         ConfirmDialog("Hapus ${p.name}?", "Seluruh berkas proyek akan dihapus permanen.", onDismiss = { deleting = null }) {
-            if (Studio.delete(p.dir)) version++ else onMessage("Folder ini tidak bisa dihapus dari sini")
+            scope.launch {
+                if (withContext(Dispatchers.IO) { Studio.delete(p.dir) }) version++ else onMessage("Folder ini tidak bisa dihapus dari sini")
+            }
         }
     }
-}
-
-private fun cloneRepo(url: String, onMessage: (String) -> Unit): Boolean {
-    val name = Studio.safeName(url.trimEnd('/').substringAfterLast('/').removeSuffix(".git")).ifBlank { "repo" }
-    val target = File(Studio.root(), name)
-    if (target.exists()) {
-        onMessage("Folder $name sudah ada")
-        return false
-    }
-    val started = LinuxManager.runTask("git clone $name") { sink ->
-        if (!LinuxEnv.isInstalled() && !LinuxEnv.installBase(sink)) return@runTask false
-        val path = LinuxEnv.canonical(target.absolutePath)
-        val parent = LinuxEnv.canonical(Studio.root().absolutePath)
-        // Clone di penyimpanan Linux dulu, lalu salin: /sdcard tidak mendukung semua operasi git.
-        val cmd = "rm -rf /tmp/nx-clone && git clone --depth 1 -- ${Builder.quote(url)} /tmp/nx-clone && " +
-            "mkdir -p ${Builder.quote(path)} && cp -r /tmp/nx-clone/. ${Builder.quote(path)}/ && rm -rf /tmp/nx-clone"
-        LinuxEnv.exec(cmd, binds = LinuxEnv.bindsFor(parent), timeoutSec = 900) { sink.line(it.take(300)) } == 0
-    }
-    if (!started) onMessage("Tugas lain sedang berjalan")
-    return started
 }
 
 @Composable
@@ -266,36 +390,3 @@ private fun Action(label: String, icon: androidx.compose.ui.graphics.vector.Imag
     }
 }
 
-@Composable
-private fun NewProjectSheet(onDismiss: () -> Unit, onCreate: (ProjectTemplate, String, String) -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    var selected by remember { mutableStateOf(Studio.templates.first()) }
-    var name by remember { mutableStateOf("AplikasiSaya") }
-    var pkg by remember { mutableStateOf("com.contoh.aplikasi") }
-    NxSheet(
-        onDismiss = onDismiss,
-        title = "Proyek baru",
-        subtitle = "Pilih bahasa / framework",
-        icon = Icons.Rounded.Add,
-        footer = {
-            androidx.compose.material3.Button(onClick = { onCreate(selected, name, pkg.trim()) }, modifier = Modifier.fillMaxWidth()) { Text("Buat proyek") }
-        },
-    ) {
-        NxTextField(name, { name = it }, "Nama proyek")
-        if (selected.android) NxTextField(pkg, { pkg = it }, "Nama paket")
-        Studio.templates.forEach { t ->
-            NxCard(onClick = { selected = t }) {
-                Row(
-                    Modifier.background(if (t == selected) cs.primaryContainer else Color.Transparent).padding(12.dp).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(t.title, style = MaterialTheme.typography.titleSmall)
-                        Text(t.desc, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                    if (t == selected) Text("✓", color = cs.primary, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}

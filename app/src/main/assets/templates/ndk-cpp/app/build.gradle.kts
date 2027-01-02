@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "__PKG__"
-    compileSdk = 34
+    compileSdk = __COMPILESDK__
 
     defaultConfig {
         applicationId = "__PKG__"
-        minSdk = 24
-        targetSdk = 34
+        minSdk = __MINSDK__
+        targetSdk = __TARGETSDK__
         versionCode = 1
         versionName = "1.0"
         ndk { abiFilters += "arm64-v8a" }

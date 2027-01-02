@@ -31,9 +31,12 @@ object TerminalSessions : TerminalSessionClient {
     var onEmpty: (() -> Unit)? = null
     private val started = HashMap<TerminalSession, Long>()
 
-    fun create(binds: List<String>) {
+    /** [command] dijalankan lebih dulu (interaktif: input() dsb. bisa dijawab), lalu shell tetap terbuka. */
+    fun create(binds: List<String>, cwd: String = "/root", command: String? = null) {
         LinuxEnv.prepareRuntime()
-        val args = LinuxEnv.prootArgs(binds, "/root", listOf("DEBIAN_FRONTEND=dialog", "/bin/bash", "-l"))
+        val shell = if (command == null) listOf("/bin/bash", "-l")
+        else listOf("/bin/bash", "-l", "-c", "$command\necho; echo \"[selesai: $?]\"; exec /bin/bash -i")
+        val args = LinuxEnv.prootArgs(binds, cwd, listOf("DEBIAN_FRONTEND=dialog") + shell)
         sessions.add(
             TerminalSession(args[0], Graph.app.filesDir.path, args.toTypedArray(), LinuxEnv.hostEnv(), 5000, this),
         )

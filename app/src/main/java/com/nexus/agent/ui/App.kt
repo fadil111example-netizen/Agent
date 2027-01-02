@@ -183,6 +183,8 @@ private fun AppContent(vm: AppViewModel) {
             composable("workspace/{path}", arguments = listOf(navArgument("path") { type = NavType.StringType })) { entry ->
                 WorkspaceScreen(
                     rootPath = entry.arguments?.getString("path").orEmpty(),
+                    app = vm,
+                    onOpenChat = { nav.navigate("chat/$it") },
                     onBack = { nav.popBackStack() },
                     onMessage = vm::toast,
                     onAskAi = { project, prompt ->

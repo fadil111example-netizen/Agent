@@ -16,6 +16,16 @@ object Permissions {
         return Regex(regex, RegexOption.IGNORE_CASE).matches(text)
     }
 
+    private val risky = Regex(
+        "\\brm\\s|\\brmdir\\b|\\bfind\\b.*-delete|git\\s+(push|reset|clean|checkout\\s+--|rebase)|curl[^|]*\\|\\s*(ba)?sh|wget[^|]*\\|\\s*(ba)?sh|" +
+            "\\bchmod\\s+-R|\\bmv\\s+/|\\bapt(-get)?\\s+(install|remove|purge)|\\bpip\\s+install|\\bnpm\\s+(i|install)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Perintah shell yang menghapus, menimpa riwayat, atau memasang sesuatu, serta tool hapus berkas. */
+    fun isRisky(tool: AgentTool, arguments: String): Boolean =
+        tool.key.contains("delete") || (!tool.readOnly && ("shell" in tool.key || "exec" in tool.key) && risky.containsMatchIn(arguments))
+
     /**
      * Urutan keputusan:
      * 1. Mode Plan: tool tulis & shell selalu ditolak, sisanya hanya baca.

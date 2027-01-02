@@ -10,6 +10,8 @@ ARCH=$(uname -m)
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 die() { echo "GAGAL: $*"; exit 1; }
+# Tanpa terminal, masukan langsung EOF supaya input()/readLine()/Scanner tidak menggantung.
+[ -t 0 ] || exec </dev/null
 [ -d "$PROJ" ] || die "folder tidak ditemukan: $PROJ"
 PROJ=$(cd "$PROJ" && pwd)
 
@@ -55,9 +57,27 @@ fi
 KEY=$(printf '%s' "$PROJ" | sha256sum | cut -c1-16)
 WORK=${NX_WORK:-/root/nexus-build}/$KEY
 mkdir -p "$WORK"
-find "$WORK" -type d -name src -prune -exec rm -rf {} +
-tar -C "$PROJ" --no-wildcards-match-slash --exclude=./build --exclude='./*/build' --exclude=./.gradle --exclude=./.nexus-out \
-  --exclude='./*/.cxx' --exclude=./.git --exclude=./local.properties -cf - . | tar -C "$WORK" -xf -
+# Sinkron inkremental: hanya berkas yang ukuran/waktunya berubah yang disalin, yang terhapus dibuang.
+manifest() {
+  (cd "$1" && find . \( -name .git -o -name .gradle -o -name .nexus-out -o -name .nexus-trash -o -name .cxx \
+    -o \( -name build -type d ! -path '*/src/*' \) \) -prune -o \( -type f -o -type l \) ! -name local.properties -printf '%s %T@ %p\n') | LC_ALL=C sort
+}
+STATE="$WORK.manifest"
+[ -f "$WORK/.nx-synced" ] || rm -f "$STATE"
+touch "$WORK/.nx-synced"
+NEW=$(mktemp)
+manifest "$PROJ" > "$NEW"
+touch "$STATE"
+LC_ALL=C comm -13 "$STATE" "$NEW" | cut -d' ' -f3- > "$NEW.changed"
+# Berkas yang ada di salinan kerja tetapi sudah tidak ada di proyek.
+(cd "$WORK" && find . -path '*/src/*' -type f ! -name .nx-synced ! -path '*/build/*' 2>/dev/null; cut -d' ' -f3- "$STATE") | LC_ALL=C sort -u > "$NEW.old"
+cut -d' ' -f3- "$NEW" | LC_ALL=C sort -u > "$NEW.cur"
+LC_ALL=C comm -23 "$NEW.old" "$NEW.cur" | while IFS= read -r f; do rm -f -- "$WORK/$f"; done
+COUNT=$(wc -l < "$NEW.changed")
+echo "▶ Sinkron: $COUNT berkas berubah"
+if [ "$COUNT" -gt 0 ]; then tar -C "$PROJ" -cf - -T "$NEW.changed" | tar -C "$WORK" -xf -; fi
+mv -f "$NEW" "$STATE"
+rm -f "$NEW.changed" "$NEW.old" "$NEW.cur"
 
 GV=""
 [ -f "$WORK/gradle/wrapper/gradle-wrapper.properties" ] && \
@@ -97,13 +117,18 @@ case "$ACTION" in
   release) if [ $APP = 1 ]; then TASK=assembleRelease; else TASK=build; fi ;;
   run) if [ $APP = 1 ]; then TASK=assembleDebug; else TASK=run; fi ;;
   clean) TASK=clean ;;
+  task:*) TASK=${ACTION#task:}; case "$TASK" in -*) die "nama tugas tidak sah" ;; esac ;;
   *) die "aksi tidak dikenal: $ACTION" ;;
 esac
 
 cd "$WORK"
 echo "▶ Gradle $GV · JDK $("$JH/bin/javac" -version 2>&1 | awk '{print $2}') · tugas: $TASK"
+# Di terminal: program konsol dijalankan tanpa filter agar prompt dan input tampil langsung.
+if [ -t 0 ] && [ "$APP" = 0 ] && [ "$ACTION" = run ]; then
+  exec "$GRADLE" run --no-daemon --console=plain --quiet
+fi
 set +e
-"$GRADLE" "$TASK" --no-daemon --console=plain --warning-mode=none 2>&1 \
+"$GRADLE" "$TASK" --no-daemon --build-cache --console=plain --warning-mode=none 2>&1 \
   | sed -u "s#$WORK#$PROJ#g" | grep --line-buffered -vE '^\s+at (org\.gradle|java\.base|jdk\.|org\.jetbrains|com\.android\.build)'
 RC=${PIPESTATUS[0]}
 set -e
@@ -113,12 +138,12 @@ if [ "$APP" = 1 ] && [ "$ACTION" != clean ]; then
   mkdir -p "$PROJ/.nexus-out"
   N=0
   VARIANT=debug
-  [ "$ACTION" = release ] && VARIANT=release
+  case "$ACTION" in release|*Release*) VARIANT=release ;; esac
   while IFS= read -r apk; do
     cp -f "$apk" "$PROJ/.nexus-out/"
     echo "##APK $PROJ/.nexus-out/$(basename "$apk")"
     N=$((N+1))
-  done < <(find "$WORK" -path "*/build/outputs/apk/*$VARIANT*" -name '*.apk')
+  done < <(find "$WORK" -path "*/build/outputs/apk/*$VARIANT*" -name '*.apk' $([[ $ACTION == task:* ]] && echo "-newer $STATE"))
   [ $N -gt 0 ] || echo "Selesai, tetapi tidak ada APK (proyek library?)."
 fi
 echo "✔ BUILD SUKSES"

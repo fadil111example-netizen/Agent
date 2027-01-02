@@ -21,6 +21,11 @@ object Studio {
         ProjectTemplate("compose", "Jetpack Compose", "Android · Kotlin · Material 3", true),
         ProjectTemplate("xml-kotlin", "XML Views (Kotlin)", "Android · layout XML", true),
         ProjectTemplate("xml-java", "XML Views (Java)", "Android · Java klasik", true),
+        ProjectTemplate("mvvm-compose", "MVVM Compose", "Android · ViewModel + StateFlow + Repository", true),
+        ProjectTemplate("room", "Room Database", "Android · Compose + Room (KSP)", true),
+        ProjectTemplate("retrofit", "Retrofit", "Android · Compose + REST API", true),
+        ProjectTemplate("multi-module", "Multi-module", "Android · modul app + core", true),
+        ProjectTemplate("library", "Android Library", "Pustaka AAR + unit test", true),
         ProjectTemplate("ndk-cpp", "NDK C++", "Android · JNI + CMake (butuh NDK)", true),
         ProjectTemplate("kotlin-console", "Kotlin", "Program konsol (Gradle)", false),
         ProjectTemplate("java-console", "Java", "Program konsol satu berkas", false),
@@ -73,7 +78,28 @@ object Studio {
     fun validPackage(p: String): Boolean = packagePattern.matches(p) &&
         p.split('.').none { it in setOf("new", "class", "int", "package", "public", "default", "native", "do", "if", "for") }
 
-    fun create(template: ProjectTemplate, rawName: String, pkg: String): Result<File> = runCatching {
+    fun sdkError(minSdk: String, targetSdk: String): Pair<String?, String?> {
+        val min = minSdk.toIntOrNull()
+        val target = targetSdk.toIntOrNull()
+        val minError = if (min == null || min !in 21..34) "Isi 21–34" else null
+        val targetError = when {
+            target == null || target !in 21..35 -> "Isi 21–35"
+            min != null && target < min -> "Harus ≥ minSdk"
+            else -> null
+        }
+        return minError to targetError
+    }
+
+    fun nameError(raw: String): String? {
+        val name = safeName(raw)
+        return when {
+            name.isBlank() -> "Nama tidak boleh kosong"
+            File(root(), name).exists() -> "Proyek \"$name\" sudah ada"
+            else -> null
+        }
+    }
+
+    fun create(template: ProjectTemplate, rawName: String, pkg: String, minSdk: Int = 24, targetSdk: Int = 34): Result<File> = runCatching {
         val name = safeName(rawName)
         require(name.isNotBlank()) { "Nama proyek tidak boleh kosong" }
         require(!template.android || validPackage(pkg)) { "Nama paket tidak valid (contoh: com.contoh.app)" }
@@ -82,17 +108,48 @@ object Studio {
         val jni = pkg.split('.').joinToString("_") { it.replace("_", "_1") }
         copyTemplate("templates/${template.id}", dir) { text ->
             text.replace("__NAME__", name).replace("__PKG__", pkg).replace("__JNI__", jni)
+                .replace("__MINSDK__", minSdk.toString())
+                .replace("__TARGETSDK__", targetSdk.toString())
+                .replace("__COMPILESDK__", maxOf(34, targetSdk).toString())
         }
         // Folder penanda "pkgdir" diganti struktur paket yang sebenarnya.
-        val marker = File(dir, "app/src/main/java/pkgdir")
-        if (marker.isDirectory) {
-            val target = File(dir, "app/src/main/java/" + pkg.replace('.', '/')).apply { mkdirs() }
+        dir.walkTopDown().filter { it.isDirectory && it.name == "pkgdir" }.toList().forEach { marker ->
+            val target = File(marker.parentFile, pkg.replace('.', '/')).apply { mkdirs() }
             marker.listFiles().orEmpty().forEach { it.renameTo(File(target, it.name)) }
             marker.delete()
         }
-        if (template.android) File(dir, ".gitignore").writeText("build/\n.gradle/\nlocal.properties\n.nexus-out/\n")
+        if (template.android) File(dir, ".gitignore").writeText("build/\n.gradle/\nlocal.properties\n.nexus-out/\n.nexus-trash/\n")
         dir
     }
+
+    /** Ganti nama folder proyek (hanya di dalam akar proyek). */
+    fun rename(dir: File, raw: String): Result<File> = runCatching {
+        require(isManaged(dir)) { "Folder ini tidak dikelola Studio" }
+        val name = safeName(raw)
+        require(name.isNotBlank()) { "Nama tidak boleh kosong" }
+        val target = File(dir.parentFile, name)
+        require(!target.exists()) { "Nama sudah dipakai" }
+        check(dir.renameTo(target)) { "Gagal mengganti nama" }
+        StudioStore.remap(dir.absolutePath, target.absolutePath)
+        target
+    }
+
+    fun duplicate(dir: File): Result<File> = runCatching {
+        var target = File(root(), dir.name + "-salinan")
+        var i = 2
+        while (target.exists()) target = File(root(), "${dir.name}-salinan-${i++}")
+        try {
+            dir.walkTopDown().onEnter { it == dir || it.name !in setOf("build", ".gradle", ".cxx", ".nexus-out", ".nexus-trash") }
+                .filter { it.isFile }.forEach { f -> f.copyTo(File(target, f.relativeTo(dir).path)) }
+            target.mkdirs()
+        } catch (e: Throwable) {
+            target.deleteRecursively()
+            throw e
+        }
+        target
+    }
+
+    fun isManaged(dir: File): Boolean = roots().any { dir.canonicalFile.parentFile == it.canonicalFile }
 
     private fun copyTemplate(asset: String, dest: File, transform: (String) -> String) {
         val am = Graph.app.assets
@@ -182,8 +239,9 @@ object Studio {
             ZipOutputStream(out.buffered()).use { zip ->
                 dir.walkTopDown()
                     // Hasil build & cache dilewati; paket sumber bernama "build" di dalam src tetap ikut.
-                    .onEnter { it == dir || it.name !in setOf("build", ".gradle", ".cxx", ".git", ".nexus-out") || it.path.contains("/src/") }
-                    .filter { it.isFile && it.name != "local.properties" }
+                    .onEnter { it == dir || it.name !in setOf("build", ".gradle", ".cxx", ".git", ".nexus-out", ".nexus-trash") || it.path.contains("/src/") }
+                    // Symlink yang menunjuk ke luar proyek tidak ikut diekspor.
+                    .filter { it.isFile && it.name != "local.properties" && com.nexus.agent.studio.core.Paths.inside(dir, it) }
                     .forEach { f ->
                         zip.putNextEntry(ZipEntry(f.relativeTo(dir).invariantSeparatorsPath))
                         f.inputStream().use { it.copyTo(zip) }
@@ -220,6 +278,50 @@ object Toolchain {
 
     private fun jdk(v: Int) = rootfs("usr/lib/jvm").listFiles().orEmpty()
         .any { it.name.startsWith("java-$v-openjdk") && File(it, "bin/javac").exists() }
+
+    /** Perkiraan kebutuhan ruang (MB) untuk pemeriksaan sebelum memasang. */
+    fun sizeMb(id: String): Int = components.firstOrNull { it.id == id }?.size?.filter { it.isDigit() }?.toIntOrNull() ?: 200
+
+    /** Lokasi komponen di rootfs (kosong = paket apt). */
+    fun paths(id: String): List<File> = when (id) {
+        "sdk" -> listOf("opt/android-sdk/platforms", "opt/android-sdk/build-tools", "opt/android-tools")
+        "gradle" -> listOf("opt/gradle")
+        "ndk" -> listOf("opt/android-sdk/ndk")
+        "apklab" -> listOf("opt/apklab")
+        "jdk17" -> listOf("usr/lib/jvm/java-17-openjdk-arm64")
+        "jdk21" -> listOf("usr/lib/jvm/java-21-openjdk-arm64")
+        else -> emptyList()
+    }.map { rootfs(it) }
+
+    private val aptPackages = mapOf(
+        "jdk17" to "openjdk-17-jdk-headless openjdk-17-jre-headless",
+        "jdk21" to "openjdk-21-jdk-headless openjdk-21-jre-headless",
+        "cmake" to "cmake ninja-build",
+        "python" to "",
+        "node" to "nodejs npm",
+    )
+
+    /** Hapus komponen lewat antrean. Python tidak dihapus karena dipakai sistem. */
+    fun remove(id: String) {
+        val apt = aptPackages[id]
+        val cmd = when {
+            id == "python" -> return
+            apt != null -> "apt-get purge -y $apt && apt-get autoremove -y"
+            id == "sdk" -> "rm -rf /opt/android-sdk/platforms /opt/android-sdk/build-tools /opt/android-tools"
+            id == "gradle" -> "rm -rf /opt/gradle"
+            id == "ndk" -> "rm -rf /opt/android-sdk/ndk"
+            id == "apklab" -> "rm -rf /opt/apklab"
+            else -> return
+        }
+        TaskQueue.enqueue("Menghapus komponen $id") { sink -> LinuxEnv.exec(cmd) { sink.line(it.take(300)) } == 0 }
+    }
+
+    fun cleanBuildCache() {
+        TaskQueue.enqueue("Membersihkan cache build") { sink ->
+            sink.line("Menghapus cache Gradle, salinan kerja build, dan unduhan apt")
+            LinuxEnv.exec("rm -rf /root/nexus-build /root/.gradle/caches /root/.gradle/daemon; apt-get clean") { sink.line(it.take(300)) } == 0
+        }
+    }
 
     fun installed(id: String): Boolean = LinuxEnv.isInstalled() && when (id) {
         "jdk17" -> jdk(17)
