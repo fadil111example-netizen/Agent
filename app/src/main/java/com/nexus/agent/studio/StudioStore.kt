@@ -25,6 +25,8 @@ data class EditorPrefs(
     val gitName: String = "",
     val gitEmail: String = "",
     val autoFixAttempts: Int = 3,
+    val autoSync: Boolean = true,
+    val onboarded: Boolean = false,
 )
 
 @Serializable
@@ -37,6 +39,7 @@ data class WorkspaceSession(
     val expanded: List<String> = emptyList(),
     val jdk: Int = 17,
     val task: String = "",
+    val recentFiles: List<String> = emptyList(),
 )
 
 @Serializable
@@ -51,6 +54,10 @@ data class StudioData(
     val history: List<BuildRecord> = emptyList(),
     val sessions: Map<String, WorkspaceSession> = emptyMap(),
     val sort: String = "recent",
+    /** Proyek → modul terpilih. */
+    val activeModule: Map<String, String> = emptyMap(),
+    /** "proyek|modul" → nama varian terpilih. */
+    val variants: Map<String, String> = emptyMap(),
 )
 
 /** Pengaturan & keadaan Studio yang bertahan setelah aplikasi ditutup. */

@@ -183,7 +183,7 @@ fun EditorPane(
     }
 }
 
-/** Bilah simbol sesuai bahasa + navigasi kursor. Target sentuh minimal 48 dp. */
+/** Bilah simbol: simbol utama di depan; panah, urungkan, dan alat baris bisa digeser. */
 @Composable
 fun SymbolBar(vm: StudioViewModel, tab: EditorTab, haptics: Boolean) {
     val cs = MaterialTheme.colorScheme
@@ -199,22 +199,24 @@ fun SymbolBar(vm: StudioViewModel, tab: EditorTab, haptics: Boolean) {
                     action()
                 }
                 .semantics { contentDescription = description }
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .padding(horizontal = 8.dp),
+                .defaultMinSize(minWidth = 36.dp, minHeight = 40.dp)
+                .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(label, fontFamily = FontFamily.Monospace, fontSize = if (label.length > 2) 12.sp else 17.sp, color = cs.onSurface) }
+        ) { Text(label, fontFamily = FontFamily.Monospace, fontSize = if (label.length > 2) 12.sp else 16.sp, color = cs.onSurface) }
     }
 
-    Row(Modifier.fillMaxWidth().background(cs.surfaceContainerHigh).horizontalScroll(rememberScrollState())) {
-        key("↶", "Urungkan") { e.undo() }
-        key("↷", "Ulangi") { e.redo() }
+    val first = listOf("{", "}", "(", ")", ";", "=", ".", "\"", "<", ">")
+    Row(Modifier.fillMaxWidth().background(cs.surfaceContainer).horizontalScroll(rememberScrollState())) {
+        first.forEach { s -> key(s, "Sisipkan $s") { e.insert(s) } }
         key("⇥", "Tab") { e.insert("\t") }
-        key("⇤", "Shift Tab, kurangi indentasi") { e.unindent() }
         key("←", "Kursor kiri") { e.move(SelectionMovement.LEFT) }
         key("→", "Kursor kanan") { e.move(SelectionMovement.RIGHT) }
         key("↑", "Kursor atas") { e.move(SelectionMovement.UP) }
         key("↓", "Kursor bawah") { e.move(SelectionMovement.DOWN) }
-        tab.lang.symbolBar.forEach { s -> key(s, "Sisipkan $s") { e.insert(s) } }
+        key("↶", "Urungkan") { e.undo() }
+        key("↷", "Ulangi") { e.redo() }
+        tab.lang.symbolBar.filter { it !in first && it != "⇥" }.forEach { s -> key(s, "Sisipkan $s") { e.insert(s) } }
+        key("⇤", "Shift Tab, kurangi indentasi") { e.unindent() }
         key("Home", "Awal baris") { e.move(SelectionMovement.LINE_START) }
         key("End", "Akhir baris") { e.move(SelectionMovement.LINE_END) }
         key("//", "Komentari baris") { e.toggleComment(tab.lang) }

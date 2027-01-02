@@ -1,0 +1,12 @@
+// Init script Nexus Studio: waktu & status nyata tiap task untuk panel Build.
+def nexusStarted = new java.util.concurrent.ConcurrentHashMap()
+gradle.taskGraph.beforeTask { task ->
+    nexusStarted.put(task.path, System.currentTimeMillis())
+    println "##TASK start|${task.path}"
+}
+gradle.taskGraph.afterTask { task ->
+    def state = task.state
+    def status = state.failure != null ? 'FAILED' : (state.skipMessage ?: 'OK')
+    def begin = nexusStarted.get(task.path) ?: System.currentTimeMillis()
+    println "##TASK end|${task.path}|${status}|${System.currentTimeMillis() - begin}"
+}

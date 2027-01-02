@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nx-build.sh FOLDER_PROYEK AKSI(debug|release|clean|run) JDK(17|21)
+# nx-build.sh FOLDER_PROYEK AKSI(debug|release|clean|run|sync|sync-offline|variant:dir|out|task) JDK(17|21)
 set -euo pipefail
 OPT=${NX_OPT:-/opt}
 SDK=$OPT/android-sdk
@@ -63,6 +63,7 @@ manifest() {
     -o \( -name build -type d ! -path '*/src/*' \) \) -prune -o \( -type f -o -type l \) ! -name local.properties -printf '%s %T@ %p\n') | LC_ALL=C sort
 }
 STATE="$WORK.manifest"
+case "$ACTION" in sync*) echo "##SYNC prepare|Menyalin berkas proyek" ;; esac
 [ -f "$WORK/.nx-synced" ] || rm -f "$STATE"
 touch "$WORK/.nx-synced"
 NEW=$(mktemp)
@@ -86,6 +87,7 @@ GV=${GV:-8.9}
 GRADLE="$OPT/gradle/gradle-$GV/bin/gradle"
 if [ ! -x "$GRADLE" ]; then
   echo "▶ Gradle $GV belum ada, mengunduh otomatis"
+  echo "##SYNC gradle|gradle-$GV-bin.zip"
   bash "$HERE/nx-toolchain.sh" gradle "$GV"
 fi
 
@@ -117,6 +119,11 @@ case "$ACTION" in
   release) if [ $APP = 1 ]; then TASK=assembleRelease; else TASK=build; fi ;;
   run) if [ $APP = 1 ]; then TASK=assembleDebug; else TASK=run; fi ;;
   clean) TASK=clean ;;
+  sync|sync-offline) TASK=nexusSync ;;
+  variant:*)
+    IFS='|' read -r VDIR VOUT TASK <<< "${ACTION#variant:}"
+    case "$TASK" in ""|-*) die "nama tugas tidak sah" ;; esac
+    case "$VDIR/$VOUT" in *..*) die "path varian tidak sah" ;; esac ;;
   task:*) TASK=${ACTION#task:}; case "$TASK" in -*) die "nama tugas tidak sah" ;; esac ;;
   *) die "aksi tidak dikenal: $ACTION" ;;
 esac
@@ -127,14 +134,65 @@ echo "▶ Gradle $GV · JDK $("$JH/bin/javac" -version 2>&1 | awk '{print $2}') 
 if [ -t 0 ] && [ "$APP" = 0 ] && [ "$ACTION" = run ]; then
   exec "$GRADLE" run --no-daemon --console=plain --quiet
 fi
+FILTER='^\s+at (org\.gradle|java\.base|jdk\.|org\.jetbrains|com\.android\.build)'
+
+if [[ $ACTION == sync* ]]; then
+  export NEXUS_SYNC_OUT="$WORK/.nx-model"
+  rm -rf "$NEXUS_SYNC_OUT"
+  mkdir -p "$NEXUS_SYNC_OUT" "$GRADLE_USER_HOME/caches/modules-2/files-2.1"
+  EXTRA=()
+  [ "$ACTION" = sync-offline ] && EXTRA+=(--offline)
+  # Lengkapi Gradle wrapper bila proyek belum punya.
+  NEED_WRAPPER=0
+  [ -f "$PROJ/gradlew" ] || NEED_WRAPPER=1
+  [ $NEED_WRAPPER = 1 ] && EXTRA+=(wrapper --gradle-version "$GV")
+  # Laporkan nama berkas yang benar-benar masuk ke cache Gradle.
+  MARK=$(mktemp)
+  ( while sleep 2; do
+      NEXT=$(mktemp)
+      find "$GRADLE_USER_HOME/caches/modules-2/files-2.1" -type f -cnewer "$MARK" -printf '##SYNC file|%f\n' 2>/dev/null || true
+      mv -f "$NEXT" "$MARK"
+    done ) &
+  WATCH=$!
+  trap 'kill $WATCH 2>/dev/null || true; rm -f "$MARK"' EXIT
+  set +e
+  "$GRADLE" --init-script "$HERE/nx-sync.gradle" nexusSync "${EXTRA[@]}" --no-daemon --no-configuration-cache --console=plain --warning-mode=none 2>&1 \
+    | sed -u "s#$WORK#$PROJ#g" | grep --line-buffered -vE "$FILTER"
+  RC=${PIPESTATUS[0]}
+  set -e
+  [ "$RC" = 0 ] || exit "$RC"
+  echo "##SYNC index|Menyimpan model proyek"
+  rm -rf "$PROJ/.nexus-out/sync"
+  mkdir -p "$PROJ/.nexus-out/sync"
+  cp -f "$NEXUS_SYNC_OUT"/*.json "$PROJ/.nexus-out/sync/"
+  if [ $NEED_WRAPPER = 1 ] && [ -f "$WORK/gradlew" ]; then
+    mkdir -p "$PROJ/gradle/wrapper"
+    cp -f "$WORK/gradlew" "$WORK/gradlew.bat" "$PROJ/"
+    cp -f "$WORK/gradle/wrapper/gradle-wrapper.jar" "$PROJ/gradle/wrapper/"
+    [ -f "$PROJ/gradle/wrapper/gradle-wrapper.properties" ] || cp "$WORK/gradle/wrapper/gradle-wrapper.properties" "$PROJ/gradle/wrapper/"
+  fi
+  echo "✔ SYNC SUKSES"
+  exit 0
+fi
+
 set +e
-"$GRADLE" "$TASK" --no-daemon --build-cache --console=plain --warning-mode=none 2>&1 \
-  | sed -u "s#$WORK#$PROJ#g" | grep --line-buffered -vE '^\s+at (org\.gradle|java\.base|jdk\.|org\.jetbrains|com\.android\.build)'
+"$GRADLE" --init-script "$HERE/nx-events.gradle" "$TASK" --no-daemon --no-configuration-cache --build-cache --console=plain --warning-mode=none 2>&1 \
+  | sed -u "s#$WORK#$PROJ#g" | grep --line-buffered -vE "$FILTER"
 RC=${PIPESTATUS[0]}
 set -e
 [ "$RC" = 0 ] || exit "$RC"
 
-if [ "$APP" = 1 ] && [ "$ACTION" != clean ]; then
+if [[ $ACTION == variant:* ]]; then
+  mkdir -p "$PROJ/.nexus-out"
+  OUT="$WORK/${VDIR:-.}/build/outputs/apk/$VOUT"
+  if [ -d "$OUT" ]; then
+    for apk in "$OUT"/*.apk; do
+      [ -f "$apk" ] || continue
+      cp -f "$apk" "$PROJ/.nexus-out/"
+      echo "##APK $PROJ/.nexus-out/$(basename "$apk")"
+    done
+  fi
+elif [ "$APP" = 1 ] && [ "$ACTION" != clean ]; then
   mkdir -p "$PROJ/.nexus-out"
   N=0
   VARIANT=debug

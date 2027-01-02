@@ -30,7 +30,7 @@ object Builder {
     fun installScripts(): String {
         val dir = File(LinuxEnv.root, "opt/nexus-src").apply { mkdirs() }
         synchronized(this) {
-            listOf("nx-toolchain.sh", "nx-build.sh", "nx-apk.sh", "apt-repair.sh").forEach { name ->
+            listOf("nx-toolchain.sh", "nx-build.sh", "nx-apk.sh", "apt-repair.sh", "nx-sync.gradle", "nx-events.gradle").forEach { name ->
                 val bytes = Graph.app.assets.open("linux/$name").use { it.readBytes() }
                 val target = File(dir, name)
                 // Jangan menimpa skrip yang mungkin sedang dijalankan bila isinya sama.
@@ -99,7 +99,20 @@ object Builder {
 
     private val taskName = Regex("[A-Za-z0-9_:\\-]{1,120}")
 
+    /** Kunci yang sama dipakai build dan sync: hanya satu proses Gradle pada satu waktu. */
+    fun <T> locked(block: () -> T): T {
+        buildLock.lockInterruptibly()
+        try {
+            return block()
+        } finally {
+            buildLock.unlock()
+        }
+    }
+
+    private val variantAction = Regex("variant:[A-Za-z0-9_./\\-]{0,120}\\|[A-Za-z0-9_/]{1,120}\\|:[A-Za-z0-9_:\\-]{1,120}")
+
     fun validAction(action: String): Boolean = action in setOf("debug", "release", "run", "clean") ||
+        (variantAction.matches(action) && ".." !in action) ||
         (action.startsWith("task:") && taskName.matches(action.removePrefix("task:")) && !action.removePrefix("task:").startsWith("-"))
 
     fun canRun(): Boolean = LinuxEnv.isInstalled()
@@ -117,6 +130,8 @@ object Builder {
             val apks = mutableListOf<String>()
             val path = LinuxEnv.canonical(project.absolutePath)
             val dir = installScripts()
+            BuildTracker.project.value = project.absolutePath
+            BuildTracker.tasks.value = emptyList()
             val rc = LinuxEnv.exec(
                 "bash $dir/nx-build.sh ${quote(path)} ${quote(action)} $jdk",
                 cwd = path,
@@ -124,6 +139,10 @@ object Builder {
                 timeoutSec = timeoutSec,
             ) { raw ->
                 val line = raw.take(1000)
+                if (BuildTreeParser.isMarker(line)) {
+                    BuildTracker.tasks.value = BuildTreeParser.apply(BuildTracker.tasks.value, line)
+                    return@exec
+                }
                 if (line.startsWith("##APK ")) apks += line.removePrefix("##APK ").trim()
                 synchronized(lines) {
                     lines.addLast(line)
@@ -131,6 +150,7 @@ object Builder {
                 }
                 onLine(line)
             }
+            BuildTracker.tasks.value = BuildTreeParser.finish(BuildTracker.tasks.value)
             val all = synchronized(lines) { lines.toList() }
             val result = BuildResult(
                 project = project.absolutePath,
@@ -152,11 +172,11 @@ object Builder {
     }
 
     /** Masukkan build ke antrean; [onDone] dipanggil dengan hasilnya (null bila dibatalkan). */
-    fun start(project: File, action: String, jdk: Int, onDone: ((BuildResult?) -> Unit)? = null) {
+    fun start(project: File, action: String, jdk: Int, onDone: ((BuildResult?) -> Unit)? = null): Long {
         var result: BuildResult? = null
         last.value = null
-        TaskQueue.enqueue(
-            "Build ${project.name} ($action)",
+        return TaskQueue.enqueue(
+            "Build ${project.name} (${action.substringAfterLast('|')})",
             onDone = {
                 result?.let { BuildNotifier.show(project.name, it) }
                 onDone?.invoke(result)

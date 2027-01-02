@@ -113,6 +113,7 @@ fun StudioSettingsSheet(onDismiss: () -> Unit, onGuide: () -> Unit) {
         Toggle("Bungkus baris (word wrap)", p.wordWrap) { v -> StudioStore.prefs { it.copy(wordWrap = v) } }
         Toggle("Nomor baris", p.lineNumbers) { v -> StudioStore.prefs { it.copy(lineNumbers = v) } }
         Toggle("Simpan otomatis saat keluar aplikasi", p.autoSave) { v -> StudioStore.prefs { it.copy(autoSave = v) } }
+        Toggle("Sync proyek otomatis saat dibuka", p.autoSync) { v -> StudioStore.prefs { it.copy(autoSync = v) } }
         Toggle("Getar ringan", p.haptics) { v -> StudioStore.prefs { it.copy(haptics = v) } }
         Choices("Batas percobaan mode otomatis AI", listOf(1, 2, 3, 5).map { it to "$it" }, p.autoFixAttempts) { v -> StudioStore.prefs { it.copy(autoFixAttempts = v) } }
         NxTextField(p.gitName, { v -> StudioStore.prefs { it.copy(gitName = v) } }, "Nama penulis Git")

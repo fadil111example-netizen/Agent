@@ -111,7 +111,7 @@ fun GitPanel(vm: StudioViewModel) {
         }
         if (!available) {
             Text("Git belum ada di Linux lokal. Pemasangan masuk antrean tugas (butuh internet).", Modifier.padding(vertical = 8.dp))
-            Button(onClick = { Git.install(); vm.panel = Panel.OUTPUT }) { Text("Pasang Git") }
+            Button(onClick = { Git.install(); vm.panel = Panel.LOGS }) { Text("Pasang Git") }
             return@Column
         }
         if (!isRepo) {

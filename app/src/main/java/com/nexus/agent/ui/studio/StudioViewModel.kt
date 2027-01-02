@@ -56,7 +56,7 @@ data class TreeNode(val file: File, val depth: Int, val isDir: Boolean)
 data class Conflict(val tab: EditorTab, val diskText: String?)
 
 enum class Panel(val title: String) {
-    OUTPUT("Output"), PROBLEMS("Problems"), TERMINAL("Terminal"), SEARCH("Cari"), GIT("Git"), AI("AI"), OUTLINE("Outline")
+    OUTPUT("Build"), LOGS("Logs"), PROBLEMS("Problems"), TERMINAL("Terminal"), GIT("Git"), AI("AI"), OUTLINE("Outline")
 }
 
 class StudioViewModel : ViewModel() {
@@ -90,6 +90,11 @@ class StudioViewModel : ViewModel() {
         private set
     var loading by mutableStateOf(true)
         private set
+    var recentFiles by mutableStateOf<List<String>>(emptyList())
+        private set
+    /** Naik tiap kali berkas berhasil disimpan (memicu pemeriksaan sync). */
+    var savedTick by mutableIntStateOf(0)
+        private set
 
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     fun say(text: String) {
@@ -111,14 +116,28 @@ class StudioViewModel : ViewModel() {
         expanded = session.expanded.toSet()
         jdk = session.jdk
         gradleTask = session.task
+        recentFiles = session.recentFiles
+        val firstOpen = StudioStore.state.value.sessions[rootPath] == null
         StudioStore.touchRecent(rootPath)
         viewModelScope.launch {
             for (state in session.tabs) load(state)
-            activePath = session.active.takeIf { a -> tabs.any { it.path == a } } ?: tabs.lastOrNull()?.path.orEmpty()
+            if (firstOpen && tabs.isEmpty()) {
+                withContext(Dispatchers.IO) { findEntryFile() }?.let { open(it) }
+            }
+            activePath = session.active.takeIf { a -> tabs.any { it.path == a } } ?: activePath.ifEmpty { tabs.lastOrNull()?.path.orEmpty() }
             loading = false
         }
         refreshTree()
         indexProject()
+    }
+
+    /** Berkas utama yang dibuka otomatis saat proyek pertama kali dibuka. */
+    private fun findEntryFile(): File? {
+        val names = listOf("MainActivity.kt", "MainActivity.java", "Main.kt", "Main.java", "main.py", "index.js", "index.html", "main.cpp", "TextUtil.kt", "TextUtil.java")
+        val found = root.walkTopDown().maxDepth(12)
+            .onEnter { it == root || (it.name != "build" && !it.name.startsWith(".")) }
+            .filter { it.isFile && it.name in names }.take(50).toList()
+        return found.minByOrNull { names.indexOf(it.name) }
     }
 
     // ------------------------------------------------------------------ pohon & indeks
@@ -228,6 +247,7 @@ class StudioViewModel : ViewModel() {
         viewModelScope.launch {
             val tab = load(TabState(file.absolutePath)) ?: return@launch
             activePath = tab.path
+            recentFiles = (listOf(tab.path) + recentFiles).distinct().take(12)
             if (line != null) pendingJump = tab.path to line
             persist()
         }
@@ -279,6 +299,7 @@ class StudioViewModel : ViewModel() {
         }
         when (outcome) {
             is SaveOutcome.Saved -> {
+                savedTick++
                 if (tab.version == version) {
                     tab.dirty = false
                     withContext(Dispatchers.IO) { drafts.delete(tab.path) }
@@ -361,6 +382,7 @@ class StudioViewModel : ViewModel() {
             expanded = expanded.toList(),
             jdk = jdk,
             task = gradleTask,
+            recentFiles = recentFiles,
         )
         StudioStore.update { it.copy(sessions = it.sessions + (root.absolutePath to session)) }
     }

@@ -1,0 +1,102 @@
+// Init script Nexus Studio: menulis model tiap modul ke JSON di $NEXUS_SYNC_OUT.
+// Penanda "##SYNC tahap|detail" dibaca aplikasi untuk menampilkan progres.
+import groovy.json.JsonOutput
+
+def nexusSafe(Closure body) {
+    try {
+        return body()
+    } catch (Throwable e) {
+        println "##SYNC warn|" + String.valueOf(e.message).take(200).replace('\n', ' ')
+        return null
+    }
+}
+
+def nexusDump(project, String out) {
+    println "##SYNC resolve|${project.path}"
+    def model = [
+        path: project.path, name: project.name,
+        dir: project.rootDir.toPath().relativize(project.projectDir.toPath()).toString(),
+        type: 'other', gradleVersion: project.gradle.gradleVersion, namespace: '',
+        compileSdk: 0, minSdk: 0, targetSdk: 0,
+        buildTypes: [], flavors: [], variants: [], dependencies: [], unresolved: [], tasks: [],
+    ]
+    def prefix = project.path == ':' ? ':' : project.path + ':'
+    def classpaths = []
+    def android = project.extensions.findByName('android')
+    if (android != null) {
+        def isApp = project.plugins.hasPlugin('com.android.application')
+        model.type = isApp ? 'app' : 'library'
+        model.namespace = nexusSafe { android.namespace?.toString() } ?: ''
+        model.compileSdk = nexusSafe { android.compileSdkVersion.toString().replace('android-', '').toInteger() } ?: 0
+        model.minSdk = nexusSafe { android.defaultConfig.minSdkVersion?.apiLevel } ?: 0
+        model.targetSdk = nexusSafe { android.defaultConfig.targetSdkVersion?.apiLevel } ?: 0
+        model.buildTypes = nexusSafe { android.buildTypes.collect { it.name } } ?: []
+        model.flavors = nexusSafe { android.productFlavors.collect { it.name } } ?: []
+        def variants = nexusSafe { isApp ? android.applicationVariants : android.libraryVariants }
+        if (variants != null) {
+            variants.each { v ->
+                def flavor = nexusSafe { v.flavorName } ?: ''
+                model.variants << [
+                    name: v.name, buildType: v.buildType.name, flavor: flavor,
+                    applicationId: isApp ? (nexusSafe { v.applicationId } ?: '') : '',
+                    assembleTask: prefix + 'assemble' + v.name.capitalize(),
+                    outputDir: flavor ? "${flavor}/${v.buildType.name}".toString() : v.buildType.name,
+                ]
+            }
+        }
+        def first = model.variants.find { it.buildType == 'debug' } ?: (model.variants ? model.variants[0] : null)
+        if (first != null) classpaths = ["${first.name}CompileClasspath".toString(), "${first.name}RuntimeClasspath".toString()]
+    } else if (project.configurations.findByName('runtimeClasspath') != null) {
+        model.type = 'java'
+        classpaths = ['compileClasspath', 'runtimeClasspath']
+    }
+
+    def resolved = [:]
+    classpaths.each { name ->
+        def conf = project.configurations.findByName(name)
+        if (conf == null) return
+        println "##SYNC resolve|${project.path} ${name}"
+        nexusSafe {
+            conf.incoming.resolutionResult.allDependencies.each { r ->
+                if (r instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult) {
+                    model.unresolved << r.attempted.displayName
+                } else {
+                    def id = r.selected.moduleVersion
+                    if (id != null) resolved["${id.group}:${id.name}".toString()] = id.version
+                }
+            }
+        }
+        // Unduh berkas pustaka supaya build berikutnya (dan mode offline) bisa memakai cache.
+        nexusSafe { conf.incoming.artifactView { it.lenient(true) }.files.files.size() }
+    }
+
+    def declarable = ~/^([A-Za-z0-9]*[Ii]mplementation|api|[A-Za-z0-9]*Api|compileOnly|runtimeOnly|ksp|kapt|annotationProcessor)$/
+    project.configurations.toList().findAll { declarable.matcher(it.name).matches() }.each { conf ->
+        conf.dependencies.each { d ->
+            if (d instanceof org.gradle.api.artifacts.ProjectDependency) {
+                def path = nexusSafe { d.dependencyProject.path } ?: ':' + d.name
+                model.dependencies << [configuration: conf.name, group: '', name: d.name, version: '', resolved: '', project: path]
+            } else if (d.group != null) {
+                model.dependencies << [
+                    configuration: conf.name, group: d.group, name: d.name, version: d.version ?: '',
+                    resolved: resolved["${d.group}:${d.name}".toString()] ?: '', project: '',
+                ]
+            }
+        }
+    }
+    model.unresolved = model.unresolved.unique()
+    model.tasks = nexusSafe { project.tasks.names.toList().sort() } ?: []
+
+    def dir = new File(out)
+    dir.mkdirs()
+    def file = project.path == ':' ? 'root' : project.path.substring(1).replace(':', '_')
+    new File(dir, file + '.json').setText(JsonOutput.toJson(model), 'UTF-8')
+}
+
+def nexusOut = System.getenv('NEXUS_SYNC_OUT')
+gradle.beforeProject { project ->
+    println "##SYNC config|${project.path}"
+    project.tasks.register('nexusSync') { task ->
+        task.doLast { nexusDump(project, nexusOut) }
+    }
+}

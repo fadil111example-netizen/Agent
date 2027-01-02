@@ -6,35 +6,17 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import com.nexus.agent.Graph
 import com.nexus.agent.linux.LinuxEnv
+import com.nexus.agent.studio.template.TemplateGenerator
+import com.nexus.agent.studio.template.TemplateSpec
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-data class ProjectTemplate(val id: String, val title: String, val desc: String, val android: Boolean)
-
 data class StudioProject(val name: String, val dir: File, val kind: String, val modified: Long)
 
 /** Manajemen proyek Studio: lokasi, template, impor/ekspor. */
 object Studio {
-    val templates = listOf(
-        ProjectTemplate("compose", "Jetpack Compose", "Android · Kotlin · Material 3", true),
-        ProjectTemplate("xml-kotlin", "XML Views (Kotlin)", "Android · layout XML", true),
-        ProjectTemplate("xml-java", "XML Views (Java)", "Android · Java klasik", true),
-        ProjectTemplate("mvvm-compose", "MVVM Compose", "Android · ViewModel + StateFlow + Repository", true),
-        ProjectTemplate("room", "Room Database", "Android · Compose + Room (KSP)", true),
-        ProjectTemplate("retrofit", "Retrofit", "Android · Compose + REST API", true),
-        ProjectTemplate("multi-module", "Multi-module", "Android · modul app + core", true),
-        ProjectTemplate("library", "Android Library", "Pustaka AAR + unit test", true),
-        ProjectTemplate("ndk-cpp", "NDK C++", "Android · JNI + CMake (butuh NDK)", true),
-        ProjectTemplate("kotlin-console", "Kotlin", "Program konsol (Gradle)", false),
-        ProjectTemplate("java-console", "Java", "Program konsol satu berkas", false),
-        ProjectTemplate("python", "Python", "Skrip main.py", false),
-        ProjectTemplate("node", "Node.js", "Skrip index.js", false),
-        ProjectTemplate("cpp", "C++", "Program konsol g++", false),
-        ProjectTemplate("web", "Web", "HTML · CSS · JS dengan pratinjau", false),
-    )
-
     /** Penyimpanan bersama bila izinnya ada (terlihat dari file manager), selain itu folder privat. */
     fun root(): File {
         val ctx = Graph.app
@@ -58,7 +40,7 @@ object Studio {
         fun has(p: String) = File(dir, p).exists()
         return when {
             has("apktool.yml") -> "APK (smali)"
-            has("app/src/main/AndroidManifest.xml") -> "Android"
+            has("app/src/main/AndroidManifest.xml") || has("library/src/main/AndroidManifest.xml") -> "Android"
             has("settings.gradle.kts") || has("settings.gradle") || has("build.gradle.kts") || has("build.gradle") -> "Gradle"
             has("main.py") -> "Python"
             has("index.js") || has("package.json") -> "Node"
@@ -81,7 +63,7 @@ object Studio {
     fun sdkError(minSdk: String, targetSdk: String): Pair<String?, String?> {
         val min = minSdk.toIntOrNull()
         val target = targetSdk.toIntOrNull()
-        val minError = if (min == null || min !in 21..34) "Isi 21–34" else null
+        val minError = if (min == null || min !in 21..35) "Isi 21–35" else null
         val targetError = when {
             target == null || target !in 21..35 -> "Isi 21–35"
             min != null && target < min -> "Harus ≥ minSdk"
@@ -90,35 +72,40 @@ object Studio {
         return minError to targetError
     }
 
-    fun nameError(raw: String): String? {
+    fun nameError(raw: String, parent: File = root()): String? {
         val name = safeName(raw)
         return when {
             name.isBlank() -> "Nama tidak boleh kosong"
-            File(root(), name).exists() -> "Proyek \"$name\" sudah ada"
+            File(parent, name).exists() -> "Proyek \"$name\" sudah ada"
             else -> null
         }
     }
 
-    fun create(template: ProjectTemplate, rawName: String, pkg: String, minSdk: Int = 24, targetSdk: Int = 34): Result<File> = runCatching {
-        val name = safeName(rawName)
+    /** Lokasi yang ditawarkan wizard: (label, folder). Keduanya ikut tampil di daftar proyek. */
+    fun locations(): List<Pair<String, File>> {
+        val internal = File(Graph.app.filesDir, "projects").apply { mkdirs() }
+        val shared = root()
+        return if (shared.absolutePath == internal.absolutePath) listOf("Internal aplikasi" to internal)
+        else listOf("Penyimpanan bersama (NexusProjects)" to shared, "Internal aplikasi (build lebih aman)" to internal)
+    }
+
+    fun create(spec: TemplateSpec, parent: File = root()): Result<File> = runCatching {
+        val info = requireNotNull(TemplateGenerator.info(spec.id)) { "Template tidak dikenal" }
+        val name = safeName(spec.name)
         require(name.isNotBlank()) { "Nama proyek tidak boleh kosong" }
-        require(!template.android || validPackage(pkg)) { "Nama paket tidak valid (contoh: com.contoh.app)" }
-        val dir = File(root(), name)
+        require(!info.android || validPackage(spec.pkg)) { "Nama paket tidak valid (contoh: com.contoh.app)" }
+        require(roots().any { it.canonicalFile == parent.canonicalFile }) { "Lokasi tidak didukung" }
+        val dir = File(parent, name)
         require(!dir.exists()) { "Proyek \"$name\" sudah ada" }
-        val jni = pkg.split('.').joinToString("_") { it.replace("_", "_1") }
-        copyTemplate("templates/${template.id}", dir) { text ->
-            text.replace("__NAME__", name).replace("__PKG__", pkg).replace("__JNI__", jni)
-                .replace("__MINSDK__", minSdk.toString())
-                .replace("__TARGETSDK__", targetSdk.toString())
-                .replace("__COMPILESDK__", maxOf(34, targetSdk).toString())
+        val files = TemplateGenerator.generate(spec.copy(name = name))
+        try {
+            files.forEach { (path, text) ->
+                File(dir, path).apply { parentFile?.mkdirs() }.writeText(text)
+            }
+        } catch (e: Throwable) {
+            dir.deleteRecursively()
+            throw e
         }
-        // Folder penanda "pkgdir" diganti struktur paket yang sebenarnya.
-        dir.walkTopDown().filter { it.isDirectory && it.name == "pkgdir" }.toList().forEach { marker ->
-            val target = File(marker.parentFile, pkg.replace('.', '/')).apply { mkdirs() }
-            marker.listFiles().orEmpty().forEach { it.renameTo(File(target, it.name)) }
-            marker.delete()
-        }
-        if (template.android) File(dir, ".gitignore").writeText("build/\n.gradle/\nlocal.properties\n.nexus-out/\n.nexus-trash/\n")
         dir
     }
 
@@ -150,19 +137,6 @@ object Studio {
     }
 
     fun isManaged(dir: File): Boolean = roots().any { dir.canonicalFile.parentFile == it.canonicalFile }
-
-    private fun copyTemplate(asset: String, dest: File, transform: (String) -> String) {
-        val am = Graph.app.assets
-        val kids = am.list(asset).orEmpty()
-        if (kids.isEmpty()) {
-            dest.parentFile?.mkdirs()
-            val text = am.open(asset).bufferedReader().use { it.readText() }
-            dest.writeText(transform(text))
-        } else {
-            dest.mkdirs()
-            kids.forEach { copyTemplate("$asset/$it", File(dest, it), transform) }
-        }
-    }
 
     fun delete(dir: File): Boolean {
         // Hanya folder di dalam akar proyek yang boleh dihapus dari sini.
